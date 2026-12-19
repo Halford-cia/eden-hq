@@ -8,6 +8,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, symlinkSyn
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { repoRoot } from '../db/harness.mjs';
+import { ciDefinition } from './ci-definition.mjs';
 
 const script = join(repoRoot, 'scripts', 'check-public.mjs');
 
@@ -282,16 +283,14 @@ describe('check:public reviews the outgoing revision range', () => {
 
   // Review round 2, P1-1: the agent's token cannot push a workflow file, so
   // Hank moves the template into .github/workflows/ (SETUP.md, "Before setup").
-  // Before and after the move there is exactly one CI definition.
-  const activeCi = join(repoRoot, '.github', 'workflows', 'ci.yml');
-  const templateCi = join(repoRoot, 'docs', 'ci', 'github-actions-ci.yml');
-
+  // Before and after the move there is exactly one CI definition; every test
+  // reads it through ciDefinition() (review round 4, Fix 1).
   it('there is exactly one CI definition: the template, or the active workflow after Hank moves it', () => {
-    expect(existsSync(activeCi) !== existsSync(templateCi)).toBe(true);
+    expect(['active', 'template']).toContain(ciDefinition().layout);
   });
 
   it('the CI definition takes the range from the event, not from origin/main', () => {
-    const yml = readFileSync(existsSync(activeCi) ? activeCi : templateCi, 'utf8');
+    const yml = ciDefinition().text;
     expect(yml).toContain('github.event.pull_request.base.sha');
     expect(yml).toContain('github.event.pull_request.head.sha');
     expect(yml).toContain('github.event.before');

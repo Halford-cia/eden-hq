@@ -6,7 +6,8 @@
 // connection with the gate closed, against the set's manifest.json: applied
 // migrations, the complete table list, every table's row count, Auth row
 // counts, the closed gate, row-level security, the membership helper's owner,
-// and the restored grants and policies. With --expected-accounts it also
+// the restored grants and policies, and, with each restored owner as
+// auth.uid(), no membership in either workspace (review round 4, Fix 4). With --expected-accounts it also
 // checks that the restored Auth rows are exactly those test accounts. Prints
 // check names, pass/fail and counts only, never values. Any failed check
 // fails the restore.
@@ -17,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { connect, promptHidden } from './lib/connect.mjs';
 import { verifyRestore, verifySetFiles, MANIFEST_FORMAT } from '../backup/lib.mjs';
 import { parseExpectedAccounts, checkAccounts } from './lib/accounts-core.mjs';
+import { checkOwnersShutOut } from './lib/gate-check.mjs';
 
 const dir = process.argv[2];
 if (!dir || !existsSync(join(dir, 'manifest.json'))) {
@@ -81,6 +83,10 @@ const db = await connect(conn);
 try {
   const result = await verifyRestore(db, manifest, { dir: real });
   const checks = [...result.checks];
+  // Spec "Restore and cutover" step 4: every restored owner, both workspaces.
+  const gate = await checkOwnersShutOut(db);
+  checks.push({ name: gate.name, ok: gate.ok });
+  for (const p of gate.problems) console.log(`      ${p}`);
   if (expectedAccounts) {
     const acc = await checkAccounts(db, expectedAccounts);
     checks.push({ name: 'Auth users and identities are exactly the expected test accounts', ok: acc.ok });

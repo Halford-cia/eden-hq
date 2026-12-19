@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { repoRoot, migrationFiles } from '../db/harness.mjs';
+import { ciDefinition } from './ci-definition.mjs';
 
 const doc = readFileSync(join(repoRoot, 'docs', 'SETUP.md'), 'utf8');
 const sections = doc.split(/^## /m).slice(1).map((s) => ({ title: s.split('\n')[0], body: s }));
@@ -163,6 +164,10 @@ describe('docs/SETUP.md drill proves who is in the copy (review round 2, P1-2)',
   });
 });
 
+// The open pull request CI is activated on. #2 (Stage 1) was merged before
+// CI was active; the review round 4 fixes are #3 (review round 4, Fix 1).
+const PR = 3;
+
 describe('docs/SETUP.md: the guard, CI and a passing check come before setup (review round 3, P1-1)', () => {
   const titles = sections.map((s) => s.title);
   const beforeIdx = titles.findIndex((t) => /^Before setup/.test(t));
@@ -192,15 +197,15 @@ describe('docs/SETUP.md: the guard, CI and a passing check come before setup (re
   });
 
   it('requires a passing check on the pushed head, makes it required on main, and merges only then', () => {
-    expect(b('git push')).toBeLessThan(b('gh pr checks 2 --watch'));
+    expect(b('git push')).toBeLessThan(b(`gh pr checks ${PR} --watch`));
     expect(before).toContain('headRefOid');
     expect(before).toContain('git rev-parse HEAD');
-    expect(b('gh pr checks 2 --watch')).toBeLessThan(b('require the status check `test`'));
-    expect(b('require the status check `test`')).toBeLessThan(b('Merge #2 only'));
+    expect(b(`gh pr checks ${PR} --watch`)).toBeLessThan(b('require the status check `test`'));
+    expect(b('require the status check `test`')).toBeLessThan(b(`Merge #${PR} only`));
   });
 
   it('names the check the workflow actually produces', () => {
-    const wf = readFileSync(join(repoRoot, 'docs', 'ci', 'github-actions-ci.yml'), 'utf8');
+    const wf = ciDefinition().text;
     const job = wf.match(/^jobs:\n {2}([\w-]+):/m)?.[1];
     expect(job).toBe('test');
     expect(wf).not.toMatch(/^ {4}name:/m); // so the check run is named after the job id
@@ -285,4 +290,42 @@ describe('docs/SETUP.md Scheduler targets (review round 2, P1-3)', () => {
       ]);
     });
   }
+});
+
+describe('docs/SETUP.md review round 4', () => {
+  const s9 = section(/Synthetic test accounts/).body;
+  const drill = section(/Restore drill/).body;
+
+  it('Fix 2: the Realtime tokens come from separate browser profiles, never shared private windows', () => {
+    const step = s9.slice(s9.indexOf('Realtime acceptance check'));
+    expect(step).toContain('separate Chrome profiles');
+    expect(step).toContain('Chrome shares one Incognito session across all its Incognito windows');
+    expect(step).toContain('PASS  subscribers are who they stand for');
+    expect(step).toMatch(/Manager must be a member of Stay Eden only, the Helper a member of Home only/);
+    // A timeout, silence or a dropped connection is a failed run, not a pass.
+    for (const s of ['timed out', 'no answer', 'dropped while listening', 'echoed k of N probes']) expect(step).toContain(s);
+    // No step has several accounts signed in at once in private windows.
+    expect(doc).not.toMatch(/private (browser )?window per account/);
+    expect(doc).not.toMatch(/three private windows/);
+  });
+
+  it('Fix 3: restore:apply takes the register', () => {
+    expect(drill).toContain('npm run restore:apply -- <decrypted set folder> --register <register file>');
+    expect(drill).toMatch(/no Auth users or identities, no Storage buckets or objects/);
+    expect(doc.split('\n').filter((l) => l.includes('npm run restore:apply --')).every((l) => l.includes('--register'))).toBe(true);
+  });
+
+  it('Fix 4: 11.8 checks every restored owner in both workspaces and an anonymous Storage download, before roster:apply', () => {
+    const i = (s) => {
+      const k = drill.indexOf(s);
+      if (k < 0) throw new Error(`the drill does not contain ${s}`);
+      return k;
+    };
+    expect(drill).toContain('4 owners × 2 workspaces, is_member false, no workspace listed');
+    expect(i('/storage/v1/object/receipts/SYNTHETIC-probe')).toBeLessThan(i('npm run roster:apply'));
+    expect(i('/storage/v1/bucket')).toBeLessThan(i('npm run roster:apply'));
+    expect(i('/graphql/v1')).toBeLessThan(i('npm run roster:apply'));
+    expect(i('/rest/v1/rpc/my_workspaces')).toBeLessThan(i('npm run roster:apply'));
+    expect(drill).toContain('400 or 404, never 200');
+  });
 });

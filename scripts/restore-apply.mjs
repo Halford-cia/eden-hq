@@ -1,14 +1,17 @@
 #!/usr/bin/env node
-// npm run restore:apply -- <decrypted-set-directory> [--show-errors]
+// npm run restore:apply -- <decrypted-set-directory> --register <private project register> [--target <ref>] [--show-errors]
 //
 // Restores a decrypted Stage 1 set into a NEW, empty Supabase project (never
 // in place). Before touching any database it checks the set folder against
 // its manifest (the worker's COMPLETE marker certifying that manifest, then
 // every file; review round 3, P1-2) and the PostgreSQL client tools (psql and pg_restore 17 or
-// later). It prompts for the copy's connection string at a hidden prompt,
-// refuses a database that already holds Eden, then runs the restore steps in
-// order, each stopping on its first error, and stops at the first failed
-// step. Prints step names and pass/fail only; tool messages (which can name
+// later). It prompts for the copy's connection string at a hidden prompt and
+// refuses, before its first change (review round 4, Fix 3), unless the
+// string's project is the register's entry for a closed drill, rehearsal or
+// replacement project, and the database is new: no Eden, no Auth users or
+// identities, no Storage objects, no migration ledger, no application
+// tables. Then it runs the restore steps in order, each stopping on its first
+// error, and stops at the first failed step. Prints step names and pass/fail only; tool messages (which can name
 // rows) appear only with --show-errors.
 //
 // Next: sign out every restored session, then `npm run restore:verify`.
@@ -18,17 +21,25 @@ import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { connect, promptHidden, checkConnectionString } from './lib/connect.mjs';
+import { parseRegister, refFromConnectionString } from './lib/access-core.mjs';
+import { registerRefusals, targetRefusals } from './lib/restore-target.mjs';
 import { verifySetFiles } from '../backup/lib.mjs';
 import {
   restoreSteps, runSteps, libpqEnv, toolMajor, MIN_TOOL_MAJOR,
 } from './lib/restore-plan.mjs';
 
 const args = process.argv.slice(2);
-const dir = args.find((a) => !a.startsWith('--'));
+const VALUE_FLAGS = ['--register', '--target'];
+const dir = args.find((a, i) => !a.startsWith('--') && !VALUE_FLAGS.includes(args[i - 1]));
 const showErrors = args.includes('--show-errors');
+const flag = (name) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+const USAGE = 'Usage: npm run restore:apply -- <decrypted-set-directory containing manifest.json> --register <private project register> [--target <ref>] [--show-errors]';
 
 if (!dir || !existsSync(join(dir, 'manifest.json'))) {
-  console.error('Usage: npm run restore:apply -- <decrypted-set-directory containing manifest.json> [--show-errors]');
+  console.error(USAGE);
   process.exit(2);
 }
 const repoRoot = realpathSync(resolve(fileURLToPath(import.meta.url), '..', '..'));
@@ -75,25 +86,66 @@ for (const tool of ['psql', 'pg_restore']) {
   }
 }
 
-// 3. The target: a new project, never the serving one with data in it.
+// 3. The register: the restore goes only where it names a new drill,
+// rehearsal or replacement project (review round 4, Fix 3).
+const registerPath = flag('--register');
+if (!registerPath || !existsSync(registerPath)) {
+  console.error('Refused: restore:apply needs --register <private project register> (docs/SETUP.md step 11.5). Nothing was restored.');
+  console.error(USAGE);
+  process.exit(2);
+}
+const realRegister = realpathSync(registerPath);
+if (realRegister === repoRoot || realRegister.startsWith(repoRoot + sep)) {
+  console.error('Refusing: the project register must live outside this repository.');
+  process.exit(2);
+}
+const { entries, errors: registerErrors } = parseRegister(readFileSync(realRegister, 'utf8'));
+if (registerErrors.length) {
+  console.error('Refused: the register has problems:');
+  for (const e of registerErrors) console.error(`  ${e}`);
+  process.exit(1);
+}
+
+// 4. The target: the register's entry, and a new, empty project.
 const conn = await promptHidden('Connection string of the NEW, empty project to restore into (hidden): ');
 const problem = checkConnectionString(conn);
 if (problem) {
   console.error(`Refused: ${problem}`);
   process.exit(2);
 }
+const parsedRef = refFromConnectionString(conn);
+const targetRef = flag('--target') || parsedRef;
+if (!targetRef) {
+  console.error('Refused: cannot tell which project that is; pass --target <ref>. Nothing was restored.');
+  process.exit(2);
+}
+if (parsedRef && parsedRef !== targetRef) {
+  console.error('Refused: --target does not match the connection string.');
+  process.exit(2);
+}
+const notRegistered = registerRefusals(entries, targetRef);
+if (notRegistered.length) {
+  for (const r of notRegistered) console.error(`Refused: ${r}`);
+  console.error('Nothing was restored. Check the connection string is the new project\'s, from its own password-manager entry.');
+  process.exit(1);
+}
 const db = await connect(conn);
 try {
-  const { rows } = await db.query(`select count(*)::int as n from pg_namespace where nspname in ('eden', 'eden_private', 'eden_api')`);
-  if (rows[0].n > 0) {
+  const { inPlace, reasons } = await targetRefusals(db);
+  if (inPlace) {
     console.error('Refused: that database already holds Eden schemas. Never restore in place; create a new project.');
+    process.exit(1);
+  }
+  if (reasons.length) {
+    console.error(`Refused: that project is not new and empty (${reasons.join('; ')}). Nothing was restored.`);
+    console.error('Check the connection string is the new project\'s. Never restore into a project in use: create a new one.');
     process.exit(1);
   }
 } finally {
   await db.end();
 }
 
-// 4. The steps, stopping at the first error.
+// 5. The steps, stopping at the first error.
 const env = libpqEnv(conn);
 const result = await runSteps(restoreSteps(real, env.PGDATABASE), (step) => run(step.cmd, step.args, env),
   ({ step, ok, code, stderr }) => {

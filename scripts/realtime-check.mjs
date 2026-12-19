@@ -2,19 +2,26 @@
 // npm run realtime:check
 //
 // The hosted Realtime acceptance check (docs/SETUP.md step 9.8; review round
-// 3, P1-5). Run it after the synthetic roster is applied and the gate is
-// open. It asks, at hidden prompts, for the project URL, the publishable key
-// and three access tokens copied from signed-in browser windows: Owner A
-// (who makes the synthetic changes), the Manager (Stay Eden member) and the
-// Helper (Home member). A fourth subscriber is signed out.
+// 3, P1-5; round 4, Blocker 2 and Fix 2). Run it after the synthetic roster
+// is applied and the gate is open. It asks, at hidden prompts, for the
+// project URL, the publishable key and three access tokens copied from three
+// separate browser profiles: Owner A (who makes the synthetic changes), the
+// Manager (Stay Eden member) and the Helper (Home member). A fourth
+// subscriber is signed out.
 //
-// Each of the three subscribers opens a channel on Postgres changes for
-// every Eden table and every Eden schema. Owner A then creates, updates,
-// moves to Done and archives one synthetic item in a SYNTHETIC project of
-// each workspace. PASS needs every change made and zero deliveries to every
-// subscriber. It prints subscriber names, channel states and counts only;
-// tokens are never echoed, stored or logged (they expire within the hour).
-// Exit 0 on PASS, 1 on FAIL, 2 on a usage problem.
+// Before anything is subscribed or written it reads each token's
+// memberships back from the server: the Manager must hold Stay Eden only, the
+// Helper Home only, as members, and the signed-out client nothing; a swapped
+// or repeated token fails there. Each of the three subscribers then opens a
+// channel on Postgres changes for every Eden table and schema, plus a control
+// channel on the same connection. Owner A creates, updates, moves to Done and
+// archives one synthetic item in a SYNTHETIC project of each workspace. PASS
+// needs every change made, every subscription answered by the server (joined,
+// or refused with the server's reason), none dropped, every control probe
+// echoed through the listening period, and zero deliveries. A timeout,
+// silence or a transport error fails. It prints subscriber names, channel
+// states and counts only; tokens are never echoed, stored or logged (they
+// expire within the hour). Exit 0 on PASS, 1 on FAIL, 2 on a usage problem.
 
 import { createClient } from '@supabase/supabase-js';
 import { promptHidden } from './lib/connect.mjs';
@@ -30,12 +37,18 @@ if (!key.startsWith('sb_publishable_')) {
   console.error('Refused: use the publishable key, never the secret key.');
   process.exit(2);
 }
+const seen = new Set();
 const tokenFor = async (who) => {
   const t = await promptHidden(`${who}'s access token (hidden): `);
   if (t.split('.').length !== 3) {
     console.error(`Refused: that is not an access token for ${who} (docs/SETUP.md step 9.8 says where to copy it).`);
     process.exit(2);
   }
+  if (seen.has(t)) {
+    console.error(`Refused: the token for ${who} is one already given. Copy each from its own browser profile (docs/SETUP.md step 9.8).`);
+    process.exit(2);
+  }
+  seen.add(t);
   return t;
 };
 const ownerToken = await tokenFor('Owner A');

@@ -54,12 +54,39 @@ async function serve(db) {
 }
 
 /** A new hosted project: Supabase's schemas and pg_graphql, nothing of Eden. */
-async function newProject() {
+async function newProject({ authWrites = true, seed = '' } = {}) {
   const db = await emptyProject();
+  // Rows the platform wrote before postgres connects (Storage uploads go
+  // through Storage's own role, past row-level security).
+  if (seed) await db.exec(seed);
   // Hosted postgres may write Auth rows; the local model grants the same.
-  await db.exec(`grant insert, update, delete on auth.users, auth.identities to ${MIGRATOR}`);
+  if (authWrites) await db.exec(`grant insert, update, delete on auth.users, auth.identities to ${MIGRATOR}`);
+  // Hosted postgres may read Storage's tables (restore:apply counts their
+  // rows before its first change, review round 4, Fix 3). Row-level security
+  // still hides the rows from it here, so the check must not trust the count.
+  await db.exec(`grant select on storage.objects to ${MIGRATOR}`);
   return reopenAs(db, MIGRATOR);
 }
+
+// Review round 4, Fix 3: restore:apply takes the private project register and
+// restores only into the entry it names as a closed drill, replacement or
+// rehearsal. Synthetic refs (20 characters, as Supabase's are).
+const DRILL_REF = 'syntheticdrill000001';
+const PROD_REF = 'syntheticprod0000001';
+const registerDir = mkdtempSync(join(tmpdir(), 'eden-register-'));
+let registerCount = 0;
+function registerFile(lines) {
+  registerCount += 1;
+  const f = join(registerDir, `register-${registerCount}.csv`);
+  writeFileSync(f, ['ref,publishable_key,purpose,state', ...lines].join('\n'));
+  return f;
+}
+const DRILL_REGISTER = () => registerFile([
+  `${PROD_REF},sb_publishable_SYNTHETICprod,production,closed`,
+  `${DRILL_REF},sb_publishable_SYNTHETICdrill,drill,closed`,
+]);
+/** The flags a drill restore into a local copy needs. */
+const drill = (register = DRILL_REGISTER(), ref = DRILL_REF) => ['--register', register, '--target', ref];
 
 const restoreApply = (dir, url, extra = []) => run(process.execPath,
   [join(repoRoot, 'scripts', 'restore-apply.mjs'), dir, ...extra], { input: `${url}\n` });
@@ -137,7 +164,7 @@ describe('clean restore with the native tools, as a non-superuser', () => {
     const target = await newProject();
     const { server, url } = await serve(target);
     try {
-      const applied = await restoreApply(setDir, url, ['--show-errors']);
+      const applied = await restoreApply(setDir, url, ['--show-errors', ...drill()]);
       const out = `${applied.stdout}${applied.stderr}`;
       expect(out, out).toContain('restore:apply finished');
       expect(applied.code).toBe(0);
@@ -146,6 +173,9 @@ describe('clean restore with the native tools, as a non-superuser', () => {
       const vout = `${verified.stdout}${verified.stderr}`;
       expect(vout, vout).toContain('restore:verify PASSED');
       expect(vout).not.toContain('FAIL ');
+      // Review round 4, Fix 4 (spec "Restore and cutover" step 4): every
+      // restored owner, as auth.uid(), is no member of either workspace.
+      expect(vout).toContain('PASS  the closed gate holds for every restored owner: 4 owners × 2 workspaces, is_member false, no workspace listed');
       expect(verified.code).toBe(0);
 
       // Review round 2, P1-2: the set holds every Auth account. The cast's
@@ -208,20 +238,20 @@ describe('clean restore with the native tools, as a non-superuser', () => {
   it('refuses a database that already holds Eden (never in place)', async () => {
     if (!tools) return;
     const url = localUrl(sourceServer.server.address().port);
-    const r = await restoreApply(setDir, url);
+    const r = await restoreApply(setDir, url, drill());
     expect(`${r.stdout}${r.stderr}`).toMatch(/already holds Eden/);
     expect(r.code).toBe(1);
   });
 
   it('stops at the first failed step and runs none after it', async () => {
     if (!tools) return;
-    const target = await newProject();
-    // An Auth row that collides with the set: the Auth step must fail.
-    await target.query(`insert into auth.users (id, email) values ($1, 'collide@example.test')`, [cast.owner.id]);
+    // A project where postgres may not write Auth rows: the Auth step must
+    // fail. (An Auth row already there is now refused before any step.)
+    const target = await newProject({ authWrites: false });
     const { server, url } = await serve(target);
     let r;
     try {
-      r = await restoreApply(setDir, url);
+      r = await restoreApply(setDir, url, drill());
     } finally {
       await server.stop();
     }
@@ -232,7 +262,7 @@ describe('clean restore with the native tools, as a non-superuser', () => {
     expect(r.code).toBe(1);
     // Nothing of Eden arrived, and the Auth step left no partial rows.
     expect((await target.query(`select count(*)::int as n from pg_namespace where nspname = 'eden'`)).rows[0].n).toBe(0);
-    expect((await target.query('select count(*)::int as n from auth.users')).rows[0].n).toBe(1);
+    expect((await target.query('select count(*)::int as n from auth.users')).rows[0].n).toBe(0);
     await target.close();
   });
 
@@ -269,6 +299,142 @@ describe('clean restore with the native tools, as a non-superuser', () => {
     writeFileSync(join(partial, 'manifest.json'), JSON.stringify(manifest));
     const r = await restoreApply(partial, 'postgresql://unused@127.0.0.1:1/none');
     expect(`${r.stdout}${r.stderr}`).toContain('FAIL  set file eden.dump is present');
+    expect(r.code).toBe(1);
+  });
+});
+
+describe('restore:apply refuses the wrong target before its first change (review round 4, Fix 3)', () => {
+  /** A project that is not Eden but is in use: Auth users, a Storage object, an application table. */
+  async function populatedProject() {
+    // A Storage object postgres cannot see: it may insert (an insert-only
+    // policy), never read it back, so a plain count reads 0.
+    const target = await newProject({
+      seed: `grant insert on storage.objects to ${MIGRATOR};
+        create policy synthetic_insert_only on storage.objects for insert to ${MIGRATOR} with check (true);`,
+    });
+    await target.query(`insert into storage.objects (bucket_id, name) values ('SYNTHETIC-bucket', 'SYNTHETIC-file')`);
+    expect((await target.query('select count(*)::int as n from storage.objects')).rows[0].n).toBe(0);
+    await target.query(`insert into auth.users (id, email) values ('00000000-0000-4000-8000-00000000a001', 'someone@example.test')`);
+    await target.query(`insert into auth.identities (provider_id, user_id, provider) values ('SYNTHETIC-sub', '00000000-0000-4000-8000-00000000a001', 'google')`);
+    await target.exec('create table public.synthetic_orders (id int primary key, note text); insert into public.synthetic_orders values (1, \'SYNTHETIC\');');
+    return target;
+  }
+
+  async function expectIntact(target) {
+    await target.exec('reset all');
+    expect((await target.query(`select count(*)::int as n from pg_extension where extname = 'pg_graphql'`)).rows[0].n).toBe(1);
+    expect((await target.query(`select count(*)::int as n from pg_roles where rolname like 'eden\\_%'`)).rows[0].n).toBe(0);
+    expect((await target.query(`select count(*)::int as n from pg_namespace where nspname like 'eden%'`)).rows[0].n).toBe(0);
+  }
+
+  it('a populated non-Eden project, even when registered as the drill: refused, and left exactly as it was', async () => {
+    if (!tools) return;
+    const target = await populatedProject();
+    const { server, url } = await serve(target);
+    let r;
+    try {
+      r = await restoreApply(setDir, url, drill());
+    } finally {
+      await server.stop();
+    }
+    const out = `${r.stdout}${r.stderr}`;
+    expect(out).toContain('Refused: that project is not new and empty');
+    expect(out).toContain('1 Auth user');
+    expect(out).toContain('1 Auth identity');
+    // The Storage row is hidden from postgres by row-level security; its
+    // size on disk still shows it.
+    expect(out).toContain('storage.objects holds or has held rows (row-level security hides them');
+    expect(out).toContain('1 table in schema public');
+    expect(out).toContain('Nothing was restored');
+    expect(out).not.toContain('OK      ');
+    expect(out).not.toContain('synthetic_orders');
+    expect(out).not.toContain('someone@example.test');
+    expect(r.code).toBe(1);
+    await expectIntact(target);
+    expect((await target.query('select count(*)::int as n from auth.users')).rows[0].n).toBe(1);
+    expect((await target.query('select count(*)::int as n from auth.identities')).rows[0].n).toBe(1);
+    // Still there (postgres cannot see it past RLS; its size on disk shows it).
+    expect((await target.query("select pg_relation_size('storage.objects')::int as n")).rows[0].n).toBeGreaterThan(0);
+    expect((await target.query('select note from public.synthetic_orders')).rows).toEqual([{ note: 'SYNTHETIC' }]);
+    await target.close();
+  });
+
+  it('a project with a migration ledger (Eden migrations pushed there once) is not new: refused', async () => {
+    if (!tools) return;
+    const target = await newProject();
+    await target.exec(`create schema supabase_migrations;
+      create table supabase_migrations.schema_migrations (version text primary key, statements text[], name text);
+      insert into supabase_migrations.schema_migrations (version) values ('20990101000000');`);
+    const { server, url } = await serve(target);
+    let r;
+    try {
+      r = await restoreApply(setDir, url, drill());
+    } finally {
+      await server.stop();
+    }
+    expect(`${r.stdout}${r.stderr}`).toContain('1 applied migration');
+    expect(r.code).toBe(1);
+    await expectIntact(target);
+    await target.close();
+  });
+
+  it('a project that is not the register\'s drill or replacement entry: refused before connecting', async () => {
+    if (!tools) return;
+    const target = await newProject();
+    const { server, url } = await serve(target);
+    const cases = [
+      [registerFile([`${PROD_REF},sb_publishable_SYNTHETICprod,production,closed`]), DRILL_REF, `${DRILL_REF} is not in the project register`],
+      [registerFile([`${DRILL_REF},sb_publishable_SYNTHETICprod,production,closed`]), DRILL_REF, 'the register marks it production'],
+      [registerFile([`${DRILL_REF},sb_publishable_SYNTHETICdrill,drill,serving`]), DRILL_REF, 'the register marks it serving'],
+      [registerFile([`${DRILL_REF},sb_publishable_SYNTHETICdrill,drill,deleted`]), DRILL_REF, 'the register marks it deleted'],
+      [registerFile([`${DRILL_REF},sb_publishable_SYNTHETICdrill,drill,keys removed`]), DRILL_REF, 'the register marks it keys removed'],
+    ];
+    try {
+      for (const [reg, ref, why] of cases) {
+        const r = await restoreApply(setDir, url, drill(reg, ref));
+        const out = `${r.stdout}${r.stderr}`;
+        expect(out, why).toContain(why);
+        expect(out).toContain('Nothing was restored');
+        expect(out).not.toContain('OK      ');
+        expect(r.code).toBe(1);
+      }
+    } finally {
+      await server.stop();
+    }
+    await expectIntact(target);
+    await target.close();
+  });
+
+  it('without the register, or with a --target the string contradicts: refused before connecting', async () => {
+    if (!tools) return;
+    const none = await restoreApply(setDir, 'postgresql://unused@127.0.0.1:1/none');
+    expect(`${none.stdout}${none.stderr}`).toContain('Refused: restore:apply needs --register <private project register>');
+    expect(none.code).toBe(2);
+    // A pooler-form string names its project; an unreachable port proves no connection is tried.
+    const pooler = new URL('postgresql://127.0.0.1:1/postgres?sslmode=disable');
+    pooler.username = `postgres.${PROD_REF}`;
+    const r = await restoreApply(setDir, pooler.toString(), drill());
+    expect(`${r.stdout}${r.stderr}`).toContain('Refused: --target does not match the connection string.');
+    expect(r.code).toBe(2);
+    // The same string with no --target: the register check names the production entry.
+    const p = await restoreApply(setDir, pooler.toString(), ['--register', DRILL_REGISTER()]);
+    expect(`${p.stdout}${p.stderr}`).toContain('the register marks it production');
+    expect(p.code).toBe(1);
+  });
+});
+
+describe('restore:verify proves the closed gate for every restored owner in both workspaces (review round 4, Fix 4)', () => {
+  it('on a database whose gate is open, the owner check fails, naming counts only', async () => {
+    if (!tools) return;
+    // The seeded source: the same rows, its gate open.
+    const url = localUrl(sourceServer.server.address().port);
+    const r = await restoreVerify(setDir, url);
+    const out = `${r.stdout}${r.stderr}`;
+    expect(out).toContain('FAIL  the closed gate holds for every restored owner: 4 owners × 2 workspaces, is_member false, no workspace listed');
+    expect(out).toContain('8 owner-workspace pairs admitted');
+    expect(out).toContain('4 owners listed a workspace');
+    for (const o of cast.owners) expect(out).not.toContain(o.id);
+    expect(out).not.toContain(cast.ws.home_building);
     expect(r.code).toBe(1);
   });
 });
