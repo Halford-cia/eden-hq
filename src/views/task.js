@@ -95,9 +95,20 @@ export async function taskPanel(ctx, { route, project, ws, assignees, backUrl, t
   /**
    * The form as it is now, checked: { draft } or { error } (shown, with
    * focus moved to the field to fix). Used by Save and by Reapply after a
-   * conflict, so both send what is on screen (review round 6, Fix 3).
+   * conflict, so both send what is on screen (review round 6, Fix 3), and
+   * neither sends anything while a date field holds an unreadable date.
    */
   function checkedDraft() {
+    // A date the browser cannot read (02/30/2027 typed into the field) has
+    // value '' and validity.badInput. Read as '', it would be sent as a
+    // removal of the saved date. Reapply is a plain button, so the browser's
+    // own check never runs for it: the form checks first (review round 7, P1).
+    for (const [control, label] of [[start, 'Start'], [due, 'Due'], [followUp, 'Follow up']]) {
+      if (!control || control.validity?.valid !== false) continue;
+      control.focus();
+      control.reportValidity?.();
+      return { error: `${label} is not a real date. Correct it or clear the field.` };
+    }
     const d = draft();
     if (d.assignee === '__new') {
       if (adder?.busy()) return { error: 'The new name is still being added. Wait a moment, then save again.' };
