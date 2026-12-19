@@ -15,9 +15,11 @@
 // or repeated token fails there. Each of the three subscribers then opens a
 // channel on Postgres changes for every Eden table and schema, plus a control
 // channel on the same connection. Owner A creates, updates, moves to Done and
-// archives one synthetic item in a SYNTHETIC project of each workspace. PASS
-// needs every change made, every subscription answered by the server (joined,
-// or refused with the server's reason), none dropped, every control probe
+// archives one synthetic item in a SYNTHETIC project of each workspace, but
+// only once every subscription is active (the server confirmed the Postgres
+// change stream) or refused as not enabled for Realtime (round 5, Blocker).
+// PASS needs every change made, every subscription active or so refused,
+// none dropped, every control probe
 // echoed through the listening period, and zero deliveries. A timeout,
 // silence or a transport error fails. It prints subscriber names, channel
 // states and counts only; tokens are never echoed, stored or logged (they

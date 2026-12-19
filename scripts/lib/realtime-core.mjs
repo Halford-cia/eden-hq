@@ -11,9 +11,14 @@
 //     subscribed or written (the Manager in Stay Eden only, the Helper in Home
 //     only, the signed-out client in nothing), so a duplicate or swapped
 //     token fails (round 4, Fix 2);
-//   - every subscription answered by the server: joined, or refused with the
-//     server's own reason. A timeout, silence, a closed channel or a
-//     transport error is unexplained and fails (round 4, Blocker 2);
+//   - every Postgres-changes subscription, before anything is written,
+//     either active (opened with postgres_changes_options.wait, joined, and
+//     confirmed by the server's "Subscribed to PostgreSQL") or refused as
+//     not enabled for Realtime (EXPECTED_REFUSALS). A pending stream, the
+//     server's wait running out, any other refusal or service error, a
+//     timeout, silence, a closed channel or a transport error fails, and
+//     nothing is written (round 4, Blocker 2; round 5, Blocker): a working
+//     broadcast socket must not stand in for a change stream;
 //   - no subscription dropped while the changes are made and listened for;
 //   - a control channel on the same connection that echoes a broadcast back
 //     before the changes, every few seconds while listening and at the end,
@@ -82,55 +87,125 @@ export function isServerDenial(err) {
 }
 
 /**
- * Open one channel and follow its status for the whole run. Resolves once
- * the join is answered (or not, after joinMs) with a record whose `state` is
- * the join outcome; `dropped` turns true if the channel later reports
- * anything but a further server refusal, before our own clean-up.
+ * The only refusal a Postgres-changes subscription may get and still count:
+ * the table or schema is not enabled for Realtime (no Eden table is in the
+ * publication). With postgres_changes_options.wait the server retries a
+ * failed subscribe until its wait runs out, so this code at the join can
+ * only be its permanent kind, invalid params (realtime ErrorCatalog and
+ * PostgresChangesErrors: :postgres_subscribe_invalid_params, never retried).
+ * Every other refusal (PostgresChangesSubscribeTimeout,
+ * UnableToSubscribeToPostgres, Unauthorized, an uncoded reply) is a service
+ * error and fails the run (round 5, Blocker).
  */
-function follow(client, topic, { bind, joinMs, setTimer, options }) {
+export const EXPECTED_REFUSALS = ['RealtimeDisabledForConfiguration'];
+
+/** How long the server may hold each join while Postgres subscribes (ms; it clamps to its own maximum, 20 s by default). */
+export const POSTGRES_WAIT_MS = 15000;
+
+/**
+ * The code of a server reply: "Code: message" (realtime JoinErrors.reply),
+ * the part before the first colon. Only the code is ever reported, never the
+ * message. Uncoded replies read 'uncoded'.
+ */
+export function refusalCode(text) {
+  const m = /^([A-Za-z][A-Za-z0-9_]*):/.exec(String(text || ''));
+  return m ? m[1] : 'uncoded';
+}
+
+/** States that let a channel count; everything else fails the run. */
+const READY = { postgres: ['active', 'refused'], control: ['subscribed'] };
+
+/**
+ * Open one channel and follow its status for the whole run. Resolves once
+ * the channel is settled (or not, after joinMs) with a record whose `state`
+ * is the outcome:
+ *   - a Postgres-changes channel (opened with postgres_changes_options.wait)
+ *     is 'active' only once the join is SUBSCRIBED *and* the server has said
+ *     "Subscribed to PostgreSQL" (the postgres_changes system message, status
+ *     ok); 'refused' for an expected refusal (EXPECTED_REFUSALS); 'service
+ *     error' for any other server refusal or a postgres_changes system error
+ *     before it was active; 'pending' if it joined but Postgres never
+ *     confirmed within joinMs (round 5, Blocker);
+ *   - the control channel is 'subscribed' or 'denied';
+ *   - either may be 'timed out', 'closed', 'transport error' or 'no answer'.
+ * `code` holds the server's refusal code. `dropped` turns true if a settled
+ * channel later reports anything but a repeat of its outcome, before our
+ * own clean-up.
+ */
+function follow(client, topic, { bind, joinMs, setTimer, options, postgres }) {
   return new Promise((resolve) => {
-    const record = { state: null, dropped: false, closing: false, channel: null };
-    const settle = (state) => {
-      if (record.state !== null) return;
+    const record = {
+      state: null, code: null, joined: false, pgConfirmed: false, dropped: false, closing: false, channel: null,
+    };
+    let settled = false;
+    const settle = (state, code = null) => {
+      if (settled) return;
+      settled = true;
       record.state = state;
+      record.code = code;
       resolve(record);
     };
     const channel = options ? client.channel(topic, options) : client.channel(topic);
     record.channel = channel;
     bind(channel, record);
+    if (postgres) {
+      // The server pushes this after the join: ok once the Postgres
+      // subscription is active, error on a service failure (which it may
+      // retry). Only a confirmed stream counts; an error before that is a
+      // service error, after it the stream dropped.
+      channel.on('system', {}, (msg) => {
+        if (record.closing || !msg || msg.extension !== 'postgres_changes') return;
+        if (msg.status === 'ok') {
+          if (settled) return;
+          record.pgConfirmed = true;
+          if (record.joined) settle('active');
+          return;
+        }
+        // Its message is free text with no code: report only where it came from.
+        if (!settled) settle('service error', 'error after join');
+        else if (record.state === 'active') record.dropped = true;
+      });
+    }
     channel.subscribe((status, err) => {
       if (record.closing) return; // removeAllChannels at the end of the run
-      if (record.state === null || record.state === 'no answer') {
-        if (record.state === 'no answer') { record.dropped = true; return; }
-        if (status === 'SUBSCRIBED') settle('subscribed');
-        else if (status === 'CHANNEL_ERROR') settle(isServerDenial(err) ? 'denied' : 'transport error');
-        else if (status === 'CLOSED') settle('closed');
+      if (!settled) {
+        if (status === 'SUBSCRIBED') {
+          record.joined = true;
+          if (!postgres) settle('subscribed');
+          else if (record.pgConfirmed) settle('active');
+        } else if (status === 'CHANNEL_ERROR') {
+          if (!isServerDenial(err)) settle('transport error');
+          else if (!postgres) settle('denied', refusalCode(err.message));
+          else {
+            const code = refusalCode(err.message);
+            settle(EXPECTED_REFUSALS.includes(code) ? 'refused' : 'service error', code);
+          }
+        } else if (status === 'CLOSED') settle('closed');
         else if (status === 'TIMED_OUT') settle('timed out');
         return;
       }
-      if (status === 'SUBSCRIBED' && record.state === 'subscribed') return;
-      if (status === 'CHANNEL_ERROR' && record.state === 'denied' && isServerDenial(err)) return;
+      if (status === 'SUBSCRIBED' && (record.state === 'subscribed' || record.state === 'active')) return;
+      // A refused channel is rejoined by the client and refused again.
+      if (status === 'CHANNEL_ERROR' && (record.state === 'refused' || record.state === 'denied')
+        && isServerDenial(err) && refusalCode(err.message) === record.code) return;
       record.dropped = true;
     });
-    setTimer(() => settle('no answer'), joinMs);
+    setTimer(() => settle(record.joined ? 'pending' : 'no answer'), joinMs);
   });
 }
 
 /** Subscribe one client to every subscription, plus its control channel. */
-async function subscribeAll(client, name, stamp, onDelivery, { joinMs, setTimer }) {
+async function subscribeAll(client, name, stamp, onDelivery, { joinMs, pgWaitMs, setTimer }) {
   const subs = subscriptionsFor().map(({ label, filter }) =>
     follow(client, `eden-realtime-check-${name}-${label}`, {
       joinMs,
       setTimer,
-      bind: (channel, record) => {
+      postgres: true,
+      // Hold SUBSCRIBED until the server confirms the Postgres subscription,
+      // or refuse the join with its reason (realtime-js RealtimeChannel).
+      options: { config: { postgres_changes_options: { wait: true, timeout: pgWaitMs } } },
+      bind: (channel) => {
         channel.on('postgres_changes', filter, () => onDelivery(label));
-        // Realtime reports a postgres_changes subscription it cannot serve as
-        // a system message after the join: that is the server's own refusal.
-        channel.on('system', {}, (msg) => {
-          if (msg && msg.extension === 'postgres_changes' && msg.status === 'error' && record.state === 'subscribed') {
-            record.state = 'denied';
-          }
-        });
       },
     }).then((record) => ({ label, record })));
 
@@ -196,7 +271,8 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
  * Returns { ok, lines, deliveries, changes }; `lines` is the printable report.
  */
 export async function runRealtimeCheck({
-  clients, stamp, listenMs = 15000, joinMs = 15000, probeMs = 5000, probeEveryMs = 5000,
+  clients, stamp, listenMs = 15000, pgWaitMs = POSTGRES_WAIT_MS, joinMs = POSTGRES_WAIT_MS + 15000,
+  probeMs = 5000, probeEveryMs = 5000,
   wait = (ms) => new Promise((r) => setTimeout(r, ms)),
   setTimer = (fn, ms) => setTimeout(fn, ms),
 }) {
@@ -249,7 +325,7 @@ export async function runRealtimeCheck({
   const echoed = Object.fromEntries(clients.subscribers.map((s) => [s.name, 0]));
   const subs = {};
   await Promise.all(clients.subscribers.map(async (s) => {
-    subs[s.name] = await subscribeAll(s.client, s.name, stamp, () => { deliveries[s.name] += 1; }, { joinMs, setTimer });
+    subs[s.name] = await subscribeAll(s.client, s.name, stamp, () => { deliveries[s.name] += 1; }, { joinMs, pgWaitMs, setTimer });
   }));
   let probes = 0;
   const probeAll = async () => {
@@ -267,8 +343,52 @@ export async function runRealtimeCheck({
     }
   };
 
-  // Before the changes: every connection must echo.
+  // One line per subscriber: states and counts only, never a server message.
+  const report = (s) => {
+    const sub = subs[s.name];
+    const tally = {};
+    const codes = {};
+    let dropped = 0;
+    const bad = { unanswered: 0, pending: 0, service: 0 };
+    for (const { record } of sub.channels) {
+      tally[record.state] = (tally[record.state] || 0) + 1;
+      if (record.code) (codes[record.state] ||= new Set()).add(record.code);
+      if (record.dropped) dropped += 1;
+      if (record.state === 'pending') bad.pending += 1;
+      else if (record.state === 'service error') bad.service += 1;
+      else if (!READY.postgres.includes(record.state)) bad.unanswered += 1;
+    }
+    const summary = Object.entries(tally)
+      .map(([k, n]) => `${n} ${k}${codes[k] ? ` (${[...codes[k]].sort().join(', ')})` : ''}`).join(', ');
+    const n = deliveries[s.name];
+    const why = [];
+    if (n) why.push(`${plural(n, 'change')} delivered`);
+    if (bad.unanswered) why.push(`${plural(bad.unanswered, 'subscription')} not answered by the server`);
+    if (bad.pending) why.push(`${plural(bad.pending, 'subscription')} joined but never confirmed by Postgres`);
+    if (bad.service) why.push(`${plural(bad.service, 'subscription')} with a service error`);
+    if (dropped) why.push(`${plural(dropped, 'subscription')} dropped while listening`);
+    if (!READY.control.includes(sub.control.state)) why.push(`control channel ${sub.control.state}`);
+    else if (sub.control.dropped) why.push('control channel dropped while listening');
+    if (echoed[s.name] !== probes) why.push(`connection echoed ${echoed[s.name]} of ${probes} probes`);
+    const line = `${why.length ? 'FAIL' : 'PASS'}  ${s.name}: ${plural(n, 'change')} delivered (${sub.channels.length} channels: ${summary}; connection echoed ${echoed[s.name]} of ${probes} probes)${why.length ? ` · ${why.join('; ')}` : ''}`;
+    return { ok: !why.length, line };
+  };
+
+  // Before the changes (round 5, Blocker): every Postgres subscription is
+  // active (confirmed by the server) or refused as expected, every control
+  // channel joined and every connection echoes. A pending stream, a timeout
+  // or a service error stops the run here, before anything is written: a
+  // working broadcast socket must not stand in for a change stream that
+  // never started.
   await probeAll();
+  const before = clients.subscribers.map(report);
+  if (before.some((r) => !r.ok)) {
+    await removeAll();
+    lines.push(...before.map((r) => r.line),
+      'FAIL  not every Postgres subscription was active or refused before the changes: nothing was written',
+      'realtime:check FAILED');
+    return { ok: false, lines, deliveries, changes: [] };
+  }
 
   // 4. One synthetic change set per workspace, then cleaned up (archived).
   const changes = [];
@@ -301,29 +421,9 @@ export async function runRealtimeCheck({
 
   // 6. Report states and counts only.
   lines.push(`PASS  synthetic changes made in ${changes.join(' and ')} (created, updated, moved to Done, archived)`);
-  let ok = true;
-  for (const s of clients.subscribers) {
-    const sub = subs[s.name];
-    const tally = {};
-    let dropped = 0;
-    let unexplained = 0;
-    for (const { record } of sub.channels) {
-      tally[record.state] = (tally[record.state] || 0) + 1;
-      if (record.dropped) dropped += 1;
-      if (record.state !== 'subscribed' && record.state !== 'denied') unexplained += 1;
-    }
-    const summary = Object.entries(tally).map(([k, n]) => `${n} ${k}`).join(', ');
-    const n = deliveries[s.name];
-    const why = [];
-    if (n) why.push(`${plural(n, 'change')} delivered`);
-    if (unexplained) why.push(`${plural(unexplained, 'subscription')} not answered by the server`);
-    if (dropped) why.push(`${plural(dropped, 'subscription')} dropped while listening`);
-    if (sub.control.state !== 'subscribed') why.push(`control channel ${sub.control.state}`);
-    else if (sub.control.dropped) why.push('control channel dropped while listening');
-    if (echoed[s.name] !== probes) why.push(`connection echoed ${echoed[s.name]} of ${probes} probes`);
-    if (why.length) ok = false;
-    lines.push(`${why.length ? 'FAIL' : 'PASS'}  ${s.name}: ${plural(n, 'change')} delivered (${sub.channels.length} channels: ${summary}; connection echoed ${echoed[s.name]} of ${probes} probes)${why.length ? ` · ${why.join('; ')}` : ''}`);
-  }
+  const after = clients.subscribers.map(report);
+  const ok = after.every((r) => r.ok);
+  lines.push(...after.map((r) => r.line));
   lines.push(ok ? 'realtime:check PASSED' : 'realtime:check FAILED');
   return { ok, lines, deliveries, changes };
 }

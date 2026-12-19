@@ -242,6 +242,15 @@ describe('docs/SETUP.md runs the hosted Realtime check after enrollment (review 
     }
   });
 
+  it('passes only on active or expectedly refused streams, and says what a pending stream means (review round 5, Blocker)', () => {
+    const step = s9.slice(k('Realtime acceptance check'));
+    for (const s of ['`active`', '`refused (RealtimeDisabledForConfiguration)`', 'joined but never confirmed by Postgres',
+      'with a service error', 'nothing was written']) {
+      expect(step).toContain(s);
+    }
+    expect(step).not.toContain('every channel `subscribed` or `denied`');
+  });
+
   it('the acceptance map points at it, not at the publication and HTTP checks alone', () => {
     const stage = readFileSync(join(repoRoot, 'docs', 'STAGE1.md'), 'utf8');
     const row = stage.split('\n').find((l) => l.startsWith('| Realtime'));
