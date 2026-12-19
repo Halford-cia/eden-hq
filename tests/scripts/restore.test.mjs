@@ -21,7 +21,9 @@ import {
 import {
   dumpCommands, edenRolesOnly, snapshotFacts, buildManifest, completeMarker,
 } from '../../backup/lib.mjs';
-import { parseRoster, applyRoster } from '../../scripts/lib/roster-core.mjs';
+import {
+  parseRoster, applyRoster, showRoster, formatShow, ownerPeopleCount, OWNER_PEOPLE_LINE,
+} from '../../scripts/lib/roster-core.mjs';
 
 const HOST = '127.0.0.1';
 
@@ -34,6 +36,10 @@ function run(cmd, args, { input, env } = {}) {
     child.stderr.on('data', (d) => { err += d; });
     child.on('error', (e) => done({ code: 127, stdout: Buffer.alloc(0), stderr: String(e.message) }));
     child.on('close', (code) => done({ code, stdout: Buffer.concat(out), stderr: err }));
+    // A child that refuses before its prompt closes stdin early: the write
+    // then fails with EPIPE, which is not the result (review round 6,
+    // hardening). The exit status and output are what the tests check.
+    child.stdin.on('error', () => {});
     child.stdin.end(input || '');
   });
 }
@@ -550,4 +556,75 @@ describe('a later drill, after the roster swap, restores and verifies the real-d
     expect(later).toContain('NOTE  who is in the copy was not checked');
     for (const s of ['--expected-accounts', 'access:open', 'roster:apply', '4 owners × 2 workspaces']) expect(later).not.toContain(s);
   });
+
+  // Review round 6, Fix 1: step 14.3 compared with "everyone who has ever
+  // been an owner, one more for each new owner", which fails a valid restore
+  // once an owner becomes a member in both workspaces (the role is replaced,
+  // not kept as a revoked owner row). It now compares with the number
+  // roster:show prints; this checks that number against restore:verify's.
+  it('SETUP.md step 14.3 compares with roster:show\'s owner-row count and shows PASSED before the account note', () => {
+    const doc = readFileSync(join(repoRoot, 'docs', 'SETUP.md'), 'utf8');
+    const later = doc.split(/^## /m).find((s) => /^14\. Later restore drills/.test(s));
+    const step3 = later.slice(later.indexOf('\n3. '), later.indexOf('\n4. '));
+    expect(step3).toContain(OWNER_PEOPLE_LINE);
+    expect(step3).toContain('npm run roster:show');
+    expect(step3).toMatch(/current or revoked/);
+    expect(step3).toMatch(/counted once/);
+    expect(step3).not.toMatch(/ever held an owner line/);
+    expect(step3).not.toMatch(/one more for each owner added/);
+    // The order restore-verify.mjs prints: PASSED, then the NOTE line last.
+    expect(step3.indexOf('`restore:verify PASSED`')).toBeGreaterThan(-1);
+    expect(step3.indexOf('`restore:verify PASSED`')).toBeLessThan(step3.indexOf('NOTE  who is in the copy was not checked'));
+    expect(step3).not.toMatch(/must end in `restore:verify PASSED`/);
+    // Hank records the count after every roster change, from step 12.4 on.
+    const realUsers = doc.split(/^## /m).find((s) => /^12\. Real users/.test(s));
+    expect(realUsers).toContain(OWNER_PEOPLE_LINE);
+  });
+
+  // Runs last: it changes the swapped source's roster.
+  it('two successive owner-to-member changes: roster:show and the restored copy agree, 8 then 7, and the drill passes', async () => {
+    if (!tools) return;
+    const [o1] = real.owners;
+    const roster = (stayRole, homeRole) => {
+      const rows = ['workspace_kind,user_id,google_subject,role,display_name'];
+      real.owners.forEach((o, i) => {
+        rows.push(`home_building,${o.id},${o.subject},${o === o1 ? homeRole : 'owner'},"SYNTHETIC Real owner ${i + 1}"`);
+        rows.push(`stay_eden_ops,${o.id},${o.subject},${o === o1 ? stayRole : 'owner'},"SYNTHETIC Real owner ${i + 1}"`);
+      });
+      rows.push(`stay_eden_ops,${real.manager.id},${real.manager.subject},member,"SYNTHETIC Real manager"`);
+      return parseRoster(rows.join('\n') + '\n');
+    };
+    expect(await ownerPeopleCount(swapped)).toBe(8);
+    for (const [stayRole, homeRole, expected] of [['member', 'owner', 8], ['member', 'member', 7]]) {
+      const applied = await applyRoster(swapped, roster(stayRole, homeRole));
+      expect(applied.errors).toEqual([]);
+      expect(applied.applied).toBe(true);
+      // What Hank records after the change (SETUP.md 12.4, 14.3).
+      const shown = formatShow(await showRoster(swapped), await ownerPeopleCount(swapped));
+      expect(shown.split('\n').at(-1)).toBe(`${OWNER_PEOPLE_LINE}: ${expected}`);
+
+      // PGlite is one session: pg_dump's prepared statements from the last
+      // set would collide with the next dump's, so they are dropped first.
+      await swapped.query('deallocate all');
+      const set = await writeSet(swapped, localUrl(swappedServer.server.address().port));
+      const target = await newProject();
+      const { server, url } = await serve(target);
+      try {
+        const r = await restoreApply(set.setDir, url, ['--show-errors', ...drill()]);
+        expect(`${r.stdout}${r.stderr}`).toContain('restore:apply finished');
+        expect(r.code).toBe(0);
+        const v = await restoreVerify(set.setDir, url);
+        const vout = `${v.stdout}${v.stderr}`;
+        expect(vout, vout).toContain(`PASS  the closed gate holds for every restored owner: ${expected} owners × 2 workspaces, is_member false, no workspace listed`);
+        expect(vout).not.toContain('FAIL ');
+        const lines = String(v.stdout).trimEnd().split('\n');
+        expect(lines.at(-2)).toBe('restore:verify PASSED');
+        expect(lines.at(-1)).toMatch(/^NOTE {2}who is in the copy was not checked/);
+        expect(v.code).toBe(0);
+      } finally {
+        await server.stop();
+        await target.close();
+      }
+    }
+  }, 240_000);
 });

@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { freshDb, createAuthUser, MIGRATOR, asUser, rpc, setGate, rejects } from '../db/harness.mjs';
 import {
-  parseRoster, applyRoster, showRoster, pendingAccounts, planRoster,
+  parseRoster, applyRoster, showRoster, pendingAccounts, planRoster, ownerPeopleCount, formatShow, OWNER_PEOPLE_LINE,
 } from '../../scripts/lib/roster-core.mjs';
 
 let db;
@@ -157,5 +157,46 @@ describe('roster:apply', () => {
     const result = await applyRoster(db, parseRoster(baseRoster({ extra })));
     expect(result.changes.map((c) => c.action)).toEqual(['add']);
     expect(await pendingAccounts(db)).toEqual([]);
+  });
+});
+
+// Review round 6, Fix 1: the later restore drill (SETUP.md step 14.3)
+// compares its owner count with the number roster:show prints, so that
+// number must be what restore:verify counts: distinct people with an owner
+// row in either workspace, current or revoked. A removed owner keeps a
+// revoked owner row and stays; an owner changed to member everywhere drops.
+describe('roster:show counts the people with an owner row, current or revoked (review round 6, Fix 1)', () => {
+  const owners = () => [[people.a, 'A'], [people.b, 'B'], [people.c, 'C'], [people.d, 'D']];
+  function roster({ cStay = 'owner', cHome = 'owner', dropD = false } = {}) {
+    const rows = [header];
+    for (const [p, n] of owners()) {
+      if (dropD && p === people.d) continue;
+      rows.push(line('home_building', p, p === people.c ? cHome : 'owner', `SYNTHETIC Owner ${n}`));
+      rows.push(line('stay_eden_ops', p, p === people.c ? cStay : 'owner', `SYNTHETIC Owner ${n}`));
+    }
+    rows.push(line('stay_eden_ops', people.m, 'member', 'SYNTHETIC Cleaning manager'));
+    return rows.join('\n') + '\n';
+  }
+  const apply = async (opts) => {
+    const r = await applyRoster(db, parseRoster(roster(opts)));
+    expect(r.errors).toEqual([]);
+  };
+
+  it('4, then 4 with one downgrade, 3 with the same person downgraded in both, 3 after a removal, and the line roster:show prints', async () => {
+    await apply();
+    expect(await ownerPeopleCount(db)).toBe(4);
+    await apply({ cStay: 'member' });
+    expect(await ownerPeopleCount(db)).toBe(4);
+    await apply({ cStay: 'member', cHome: 'member' });
+    expect(await ownerPeopleCount(db)).toBe(3);
+    // A removal keeps Owner D's revoked owner rows: still counted.
+    await apply({ cStay: 'member', cHome: 'member', dropD: true });
+    expect(await ownerPeopleCount(db)).toBe(3);
+    const out = formatShow(await showRoster(db), await ownerPeopleCount(db));
+    expect(out.split('\n').at(-1)).toBe(`${OWNER_PEOPLE_LINE}: 3`);
+    // Counts and display names only, never a UUID.
+    for (const p of Object.values(people)) expect(out).not.toContain(p.id);
+    await apply();
+    expect(await ownerPeopleCount(db)).toBe(4);
   });
 });

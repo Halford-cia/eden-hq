@@ -11,7 +11,7 @@ import { resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connect, promptHidden } from './lib/connect.mjs';
 import {
-  parseRoster, applyRoster, pendingAccounts, showRoster, formatShow, describeChange,
+  parseRoster, applyRoster, pendingAccounts, showRoster, formatShow, describeChange, ownerPeopleCount,
 } from './lib/roster-core.mjs';
 
 const repoRoot = realpathSync(resolve(fileURLToPath(import.meta.url), '..', '..'));
@@ -76,7 +76,7 @@ try {
     });
   } else if (cmd === 'show') {
     await withDb(async (db) => {
-      console.log(formatShow(await showRoster(db)));
+      console.log(formatShow(await showRoster(db), await ownerPeopleCount(db)));
     });
   } else {
     console.error('Usage: roster.mjs pending | apply <file> [--dry-run] | show');
