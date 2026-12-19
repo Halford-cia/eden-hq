@@ -398,11 +398,14 @@ describe('Home project: create, assign, list, board', () => {
     await submit(formA);
     expect(formA.textContent).toContain('Someone else saved this task while you were editing');
     expect(fieldByLabel(formA, 'Description').value).toBe('SYNTHETIC my note');
+    // A correction after the warning is what Reapply saves (review round 6, Fix 3).
+    setValue(fieldByLabel(formA, 'Description'), 'SYNTHETIC my corrected note');
     byText(formA, 'button', 'Reapply my changes').click();
     await settle();
     const [t] = await asUser(db, cast.owner.id, (tx) => rpc(tx, 'get_task', { p_task_id: target.id }));
     expect(t.title).toBe('SYNTHETIC Rough plumbing (winner)');
-    expect(t.description).toBe('SYNTHETIC my note');
+    expect(t.description).toBe('SYNTHETIC my corrected note');
+    expect(fieldByLabel(a.root.querySelector('form.task-form'), 'Description').value).toBe('SYNTHETIC my corrected note');
   });
 
   it('a member can post an update; it shows with the author', async () => {
