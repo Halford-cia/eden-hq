@@ -460,7 +460,7 @@ describe('paged reads from the screen', () => {
       m.client.calls.length = 0;
       await go(m, `/p/${pid}?view=board`);
       const boardCalls = m.client.calls.filter((c) => c === 'list_tasks').length;
-      counts[n] = { listCalls, boardCalls, other: m.client.calls.filter((c) => !['list_tasks', 'get_project', 'list_assignees'].includes(c)) };
+      counts[n] = { listCalls, boardCalls, other: m.client.calls.filter((c) => !['list_tasks', 'get_project', 'list_assignees', 'my_workspaces'].includes(c)) };
     }
     expect(counts[50].listCalls).toBe(1);
     expect(counts[300].listCalls).toBe(1);

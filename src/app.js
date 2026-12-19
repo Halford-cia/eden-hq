@@ -194,17 +194,27 @@ export function createApp({ root, api, auth, win = window, download }) {
       state.notice = null;
       return render();
     }
-    if (!state.workspaces) {
+    // Memberships are read on every render, before anything built from them
+    // (the picker, the switcher, a workspace screen) is painted. A roster
+    // change while the user works in the workspace they keep denies no
+    // request, so nothing else would notice it (review round 4, Blocker 1).
+    {
       const stillCurrent = ctx.current();
       let workspaces;
       try {
         workspaces = await api.myWorkspaces();
       } catch (e) {
         if (!stillCurrent() || token !== seq) return null;
+        // The old list is not shown again: the next render reads it afresh.
+        state.workspaces = null;
         if (e.kind === 'signed_out') return show(token, signInView(ctx));
         return show(token, errorView(ctx, e));
       }
       if (!stillCurrent() || token !== seq) return null;
+      if (rosterKey(workspaces) !== rosterKey(state.workspaces)) {
+        // Rows loaded under the earlier roster are not painted again.
+        invalidate();
+      }
       state.workspaces = workspaces;
     }
     if (!state.workspaces.length) return show(token, noAccessView(ctx));
@@ -285,6 +295,12 @@ export function createApp({ root, api, auth, win = window, download }) {
   });
 
   return { render, ctx, state };
+}
+
+/** Which workspaces, in which role: null when nothing is known. */
+function rosterKey(workspaces) {
+  if (!workspaces) return null;
+  return workspaces.map((w) => `${w.workspace_id}:${w.role}`).sort().join(',');
 }
 
 function defaultDownload(win) {

@@ -138,9 +138,11 @@ describe('access revoked between visits (review round 2, P0-1)', () => {
       m.client.calls.length = 0;
       byText(m.root.querySelector('aside'), 'a', '‹ SYNTHETIC Revoke build').click();
       await settle();
-      // A current access decision was asked for before anything was painted.
-      expect(m.client.calls).toContain('get_project');
-      expect(m.root.textContent).toContain('Not available');
+      // A current access decision was asked for before anything was painted:
+      // the membership read now finds no workspace at all (review round 4,
+      // Blocker 1), so the no-access screen shows and no project is asked for.
+      expect(m.client.calls[0]).toBe('my_workspaces');
+      expect(m.root.textContent).toContain('Ask Hank for workspace access.');
       expectNothingFrom(m);
       expectCachesEmpty(m);
       // Going to the same project again still paints nothing from memory.
@@ -206,7 +208,8 @@ describe('access revoked between visits (review round 2, P0-1)', () => {
     m.client.calls.length = 0;
     byText(m.root.querySelector('aside'), 'a', '‹ SYNTHETIC Revoke build').click();
     await settle();
-    expect(m.client.calls).toEqual(['get_project']);
+    // plus the membership read every navigation makes (review round 4, Blocker 1)
+    expect(m.client.calls).toEqual(['my_workspaces', 'get_project']);
     expect(m.root.textContent).toContain('SYNTHETIC Revoke secret task');
   });
 });
@@ -432,7 +435,8 @@ describe('owners correct and retire recorded names (review round 2, P1-5)', () =
     await go(m, `/w/${cast.ws.home_building}`);
     m.client.calls.length = 0;
     await go(m, `/w/${cast.ws.home_building}`);
-    expect(m.client.calls).toEqual(['list_projects']);
+    // plus the membership read every navigation makes (review round 4, Blocker 1)
+    expect(m.client.calls).toEqual(['my_workspaces', 'list_projects']);
   });
 });
 
