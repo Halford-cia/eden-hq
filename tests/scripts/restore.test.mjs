@@ -16,11 +16,12 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import {
-  freshDb, emptyProject, seedCast, asUser, asAdmin, rpc, MIGRATOR, reopenAs, repoRoot, migrationFiles,
+  freshDb, emptyProject, seedCast, asUser, asAdmin, rpc, MIGRATOR, reopenAs, repoRoot, migrationFiles, createAuthUser,
 } from '../db/harness.mjs';
 import {
   dumpCommands, edenRolesOnly, snapshotFacts, buildManifest, completeMarker,
 } from '../../backup/lib.mjs';
+import { parseRoster, applyRoster } from '../../scripts/lib/roster-core.mjs';
 
 const HOST = '127.0.0.1';
 
@@ -124,25 +125,28 @@ beforeAll(async () => {
   source = await reopenAs(db, MIGRATOR);
   db = null;
   ({ server: sourceServer } = await serve(source));
-  const url = localUrl(sourceServer.server.address().port);
+  ({ setDir, manifest } = await writeSet(source, localUrl(sourceServer.server.address().port)));
+}, 240_000);
 
-  // The worker's dump commands, without its exported snapshot.
-  setDir = mkdtempSync(join(tmpdir(), 'eden-set-'));
+/** The worker's dump commands (without its exported snapshot), as a decrypted set folder. */
+async function writeSet(src, url) {
+  const dir = mkdtempSync(join(tmpdir(), 'eden-set-'));
   const files = [];
   for (const step of dumpCommands({ dbUrl: url })) {
     const r = await run(step.cmd, step.args);
     if (r.code !== 0) throw new Error(`${step.cmd} for ${step.name} exited ${r.code}: ${r.stderr.split('\n')[0]}`);
     const buf = step.name === 'roles.sql' ? Buffer.from(edenRolesOnly(r.stdout.toString('utf8'))) : r.stdout;
-    writeFileSync(join(setDir, step.name), buf);
+    writeFileSync(join(dir, step.name), buf);
     files.push({ name: step.name, bytes: buf.length, sha256: createHash('sha256').update(buf).digest('hex') });
   }
-  const facts = await snapshotFacts(source);
-  manifest = buildManifest({ stage: 1, facts, files });
-  const manifestBuf = Buffer.from(JSON.stringify(manifest, null, 2));
-  writeFileSync(join(setDir, 'manifest.json'), manifestBuf);
+  const facts = await snapshotFacts(src);
+  const m = buildManifest({ stage: 1, facts, files });
+  const manifestBuf = Buffer.from(JSON.stringify(m, null, 2));
+  writeFileSync(join(dir, 'manifest.json'), manifestBuf);
   // The worker's last object, copied into the decrypted folder (SETUP.md 11.4).
-  writeFileSync(join(setDir, 'COMPLETE'), completeMarker(manifestBuf));
-}, 240_000);
+  writeFileSync(join(dir, 'COMPLETE'), completeMarker(manifestBuf));
+  return { setDir: dir, manifest: m };
+}
 
 afterAll(async () => {
   await sourceServer?.stop();
@@ -436,5 +440,114 @@ describe('restore:verify proves the closed gate for every restored owner in both
     for (const o of cast.owners) expect(out).not.toContain(o.id);
     expect(out).not.toContain(cast.ws.home_building);
     expect(r.code).toBe(1);
+  });
+});
+
+// Review round 5, Fix 2: the rehearsal after the rosters are swapped. After
+// SETUP.md step 12.4 the test accounts are revoked rows (the roster keeps
+// them) and four real owners and the real manager are active: the stand-ins
+// here are SYNTHETIC. A later drill (SETUP.md step 14) restores such a set:
+// the six-account and four-owner checks of the initial drill cannot hold,
+// and must not be what it asks for. Every restored owner, current and
+// former, is still checked against both workspaces with the gate closed.
+describe('a later drill, after the roster swap, restores and verifies the real-data path (review round 5, Fix 2)', () => {
+  let swapped;
+  let swappedServer;
+  let swappedSet;
+  let test;
+  let real;
+
+  beforeAll(async () => {
+    if (!tools) return;
+    let db = await freshDb();
+    test = await seedCast(db);
+    real = {
+      owners: [],
+      manager: await createAuthUser(db, 'real-manager'),
+    };
+    for (const label of ['real-owner-1', 'real-owner-2', 'real-owner-3', 'real-owner-4']) real.owners.push(await createAuthUser(db, label));
+    const rows = ['workspace_kind,user_id,google_subject,role,display_name'];
+    real.owners.forEach((o, i) => {
+      for (const kind of ['home_building', 'stay_eden_ops']) rows.push(`${kind},${o.id},${o.subject},owner,"SYNTHETIC Real owner ${i + 1}"`);
+    });
+    rows.push(`stay_eden_ops,${real.manager.id},${real.manager.subject},member,"SYNTHETIC Real manager"`);
+    await db.query(`set role ${MIGRATOR}`);
+    const applied = await applyRoster(db, parseRoster(rows.join('\n') + '\n'));
+    await db.query('reset role');
+    expect(applied.errors).toEqual([]);
+    // SETUP.md 12.4's read-back: the test accounts only as revoked rows.
+    const { rows: members } = await asAdmin(db, (tx) => tx.query(
+      'select user_id, role, revoked_at is not null as revoked from eden.workspace_members'));
+    const testIds = new Set([...test.owners, test.manager, test.homeMember].map((u) => u.id));
+    expect(members.filter((m) => testIds.has(m.user_id)).every((m) => m.revoked)).toBe(true);
+    expect(members.filter((m) => !m.revoked)).toHaveLength(9);
+    swapped = await reopenAs(db, MIGRATOR);
+    db = null;
+    ({ server: swappedServer } = await serve(swapped));
+    swappedSet = await writeSet(swapped, localUrl(swappedServer.server.address().port));
+  }, 240_000);
+
+  afterAll(async () => {
+    await swappedServer?.stop();
+  });
+
+  const GATE_LINE = 'the closed gate holds for every restored owner: 8 owners × 2 workspaces, is_member false, no workspace listed';
+
+  it('the restore passes without the test-account list: every one of the 8 current and former owners is shut out of both workspaces', async () => {
+    if (!tools) return;
+    const target = await newProject();
+    const { server, url } = await serve(target);
+    try {
+      const applied = await restoreApply(swappedSet.setDir, url, ['--show-errors', ...drill()]);
+      expect(`${applied.stdout}${applied.stderr}`).toContain('restore:apply finished');
+      expect(applied.code).toBe(0);
+
+      const verified = await restoreVerify(swappedSet.setDir, url);
+      const vout = `${verified.stdout}${verified.stderr}`;
+      expect(vout, vout).toContain('restore:verify PASSED');
+      expect(vout).not.toContain('FAIL ');
+      expect(vout).toContain(`PASS  ${GATE_LINE}`);
+      expect(vout).toContain('NOTE  who is in the copy was not checked');
+      expect(verified.code).toBe(0);
+
+      // The initial drill's six-account check rejects the enrolled people:
+      // it is not a check this drill can or should pass.
+      const accDir = mkdtempSync(join(tmpdir(), 'eden-accounts-'));
+      const f = join(accDir, 'accounts-six.csv');
+      const six = [...test.owners, test.manager, test.homeMember];
+      writeFileSync(f, ['user_id,google_subject', ...six.map((u) => `${u.id},${u.subject}`)].join('\n'));
+      const short = await restoreVerify(swappedSet.setDir, url, ['--expected-accounts', f]);
+      const sout = `${short.stdout}${short.stderr}`;
+      expect(sout).toContain('FAIL  Auth users and identities are exactly the expected test accounts');
+      expect(short.code).toBe(1);
+      for (const u of [...six, ...real.owners, real.manager]) {
+        expect(sout).not.toContain(u.id);
+        expect(sout).not.toContain(u.subject);
+      }
+    } finally {
+      await server.stop();
+      await target.close();
+    }
+  });
+
+  it('control: on the open source, the real owners are admitted and the revoked test owners are not', async () => {
+    if (!tools) return;
+    const r = await restoreVerify(swappedSet.setDir, localUrl(swappedServer.server.address().port));
+    const out = `${r.stdout}${r.stderr}`;
+    expect(out).toContain(`FAIL  ${GATE_LINE}`);
+    // 4 real owners × 2 workspaces; the 4 revoked test owners add none.
+    expect(out).toContain('8 owner-workspace pairs admitted');
+    expect(out).toContain('4 owners listed a workspace');
+    expect(r.code).toBe(1);
+  });
+
+  it('SETUP.md step 14 asks for what this rehearsal prints, and none of the initial drill\'s synthetic-only steps', () => {
+    const doc = readFileSync(join(repoRoot, 'docs', 'SETUP.md'), 'utf8');
+    const later = doc.split(/^## /m).find((s) => /^14\. Later restore drills/.test(s));
+    expect(later, 'SETUP.md has no step 14, Later restore drills').toBeTruthy();
+    expect(later).toContain(GATE_LINE.slice(GATE_LINE.indexOf('8 owners')));
+    expect(later).toContain('npm run restore:verify -- <decrypted set folder>');
+    expect(later).toContain('NOTE  who is in the copy was not checked');
+    for (const s of ['--expected-accounts', 'access:open', 'roster:apply', '4 owners × 2 workspaces']) expect(later).not.toContain(s);
   });
 });

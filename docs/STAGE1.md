@@ -78,6 +78,16 @@ P2-1 (the assignee picker and filter stop at 100 names) is still open.
 
 P2-1 is still open after round 4.
 
+**Review round 5 (457r5).** Each item has tests that failed before its fix.
+
+| Finding | Fix | Tests |
+| --- | --- | --- |
+| Blocker `realtime:check` could pass before any Postgres subscription was ready | Every Postgres-changes subscription opens with `postgres_changes_options.wait` and counts only once joined and confirmed by the server ("Subscribed to PostgreSQL"), or when refused as not enabled for Realtime (`RealtimeDisabledForConfiguration`, permanent at a waited join). Nothing is written until every subscription is one of those: a pending stream, the server's wait running out, any other refusal or a service error stops the run before the changes. A service error on an active stream while listening fails as a drop. Broadcast probes are kept | `tests/scripts/realtime.test.mjs`, `tests/scripts/setup-doc.test.mjs` |
+| Fix 1 the CI layout test failed once the workflow was moved | The copy is moved only while it still holds the template; a test runs the layout suite itself in a copy where the move is already made. The `test` check must still pass on the PR head before merging (SETUP.md "Before setup", steps 5 and 7) | `tests/scripts/ci-layout.test.mjs` |
+| Fix 2 a quarterly drill could not meet the initial drill's pass criteria | SETUP.md step 11 is the initial (synthetic) drill only and sends later drills to the new step 14 before its synthetic roster change. Step 14 restores, verifies the complete set and every restored owner, current and revoked, with no test-account list, runs 11.8's signed-out checks, and tears the closed copy down; production keeps serving. Step 12.6 rehearses it once after the rosters are swapped. A restore rehearsal after the swap shows `8 owners × 2 workspaces` passing and the six-account check rejecting the enrolled people | `tests/scripts/restore.test.mjs`, `tests/scripts/setup-doc.test.mjs` |
+
+P2-1 and P2-2 (round 5 notes) are still open.
+
 ## Open review items carried as tests
 
 The spec's round-3 review left two blockers open. They are stage tests where they apply:

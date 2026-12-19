@@ -338,3 +338,47 @@ describe('docs/SETUP.md review round 4', () => {
     expect(drill).toContain('400 or 404, never 200');
   });
 });
+
+describe('docs/SETUP.md review round 5, Fix 2: later drills have their own path', () => {
+  const drill = section(/Restore drill/).body;
+  const realUsers = section(/Real users/).body;
+  // Looked up in the test, so a missing step 14 fails that test, not the file.
+  const laterStep = () => section(/Later restore drills/).body;
+  const i = (text, s) => {
+    const k = text.indexOf(s);
+    if (k < 0) throw new Error(`missing: ${s}`);
+    return k;
+  };
+
+  it('step 11 is the initial drill only and sends a later drill to step 14 before the synthetic roster changes', () => {
+    expect(drill).not.toContain('stops after step 11.7');
+    expect(i(drill, 'follows step 14')).toBeLessThan(i(drill, 'in the synthetic roster, downgrade Owner C'));
+    // The initial drill keeps its six-account and four-owner checks.
+    expect(drill).toContain('4 owners × 2 workspaces');
+    expect(drill).toContain('--expected-accounts <expected-accounts file>');
+  });
+
+  it('step 12 sends later drills to step 14 and rehearses it once after the rosters are swapped', () => {
+    expect(realUsers).not.toContain('step 11 stops at 11.8');
+    expect(realUsers).toContain('step 14');
+    expect(i(realUsers, 'run step 14 on the first set')).toBeGreaterThan(i(realUsers, 'roster:apply -- <roster file> --dry-run'));
+  });
+
+  it('step 14 verifies the whole set and every restored owner, runs the signed-out checks, then tears the closed copy down', () => {
+    const later = laterStep();
+    expect(later).toContain('npm run restore:apply -- <decrypted set folder> --register <register file>');
+    const verify = i(later, 'npm run restore:verify -- <decrypted set folder>');
+    expect(later).toContain('every restored owner');
+    expect(later).toMatch(/current and former|current or revoked/);
+    const anon = i(later, '/storage/v1/object/receipts/SYNTHETIC-probe');
+    expect(i(later, '/rest/v1/rpc/my_workspaces')).toBeGreaterThan(verify);
+    expect(i(later, '/graphql/v1')).toBeGreaterThan(verify);
+    expect(i(later, '/storage/v1/bucket')).toBeGreaterThan(verify);
+    expect(anon).toBeGreaterThan(verify);
+    const teardown = i(later, 'delete the drill project');
+    expect(teardown).toBeGreaterThan(anon);
+    // Never opened; production and its roster are not touched.
+    for (const s of ['access:open', 'roster:apply', '--expected-accounts', '--synthetic-data', 'npm run dev']) expect(later).not.toContain(s);
+    expect(later).toMatch(/[Pp]roduction keeps serving/);
+  });
+});

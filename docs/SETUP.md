@@ -356,7 +356,9 @@ All in the Eden HQ Google Cloud project, as its Owner. Every grant is on the nam
 
 ## 11. Restore drill (synthetic data, before any real person)
 
-The Stage 1 drill restores a set taken while production held only the step 9 test accounts and synthetic projects, so its copy may be opened. A drill of a set with real data stops after step 11.7 and is never opened. At most one Eden project serves app users at any time, so production is closed while the drill copy is open, and reopened afterwards.
+This is the **initial** drill, run once before step 12. It restores a set taken while production held only the step 9 test accounts and synthetic projects, so its copy may be opened. At most one Eden project serves app users at any time, so production is closed while the drill copy is open, and reopened afterwards.
+
+Once step 12 has enrolled real people, every later drill (quarterly, and after any change to the backup job) follows step 14 instead, from its first step. Never run step 11.2 then: it would apply the synthetic roster to production and revoke the real people. The six-account and four-owner checks below hold only for this initial drill.
 
 *Before the drill: the snapshot, then the changes it must not contain.*
 
@@ -402,7 +404,7 @@ The Stage 1 drill restores a set taken while production held only the step 9 tes
 
    Any other answer (rows, an `eden` type, a bucket, a 200): `access:close` on the drill, delete its keys and project as in step 11.14, and do not continue.
 
-   A drill of real data stops here: `access:close`, delete keys and project as in step 11.14.
+   If step 11.7 found an account that is not a test account, stop here: `access:close` on the drill, delete keys and project as in step 11.14, and never open the copy.
 
 *Close production, reach the drill, apply the current roster, open.*
 
@@ -424,14 +426,57 @@ Record the recovery point, elapsed time, register changes and pass/fail in your 
 
 ## 12. Real users
 
-Only after the drill passes. From here on production holds real data, so a later drill never opens its copy (step 11 stops at 11.8).
+Only after the drill passes. From here on production holds real data, so every later drill follows step 14 and never opens its copy.
 
 1. Ask each real person (the four owners and the cleaning manager) to open the site and **Sign in with Google** once. Each sees "Ask Hank for workspace access".
 2. `npm run roster:pending` lists them: check each address is who you expect.
 3. Write the **real roster** in the password manager (the shape in step 9.3, real names): an `owner` line in **both** workspaces for each of the four owners, and one `member` line in `stay_eden_ops` for the manager. Leave out every test account: `roster:apply` then revokes them.
 4. `roster:apply -- <roster file> --dry-run`, then for real, then `roster:show`. The read-back must show four owners in Home building, the same four owners plus the manager as the only member in Stay Eden operations, the test accounts only as revoked rows, and nothing else.
-5. As an owner, archive the synthetic project and property (**Archive project** on each). Keep the synthetic roster in the password manager for future drills on a synthetic copy.
+5. As an owner, archive the synthetic project and property (**Archive project** on each). Keep the synthetic roster in the password manager; production never takes it again.
+6. Rehearse the real-data drill once: run step 14 on the first set that ends in `COMPLETE` after step 12.4 (the next daily run). Step 11 rehearsed the synthetic path; this covers the path every later drill takes, with the rosters swapped.
 
 ## 13. First real project
 
 Sign in, open Home building, **New project**, and type in the first tasks from your build plan by hand. Leave dates and assignees empty where unknown. A typo in a project's name is fixed with **Edit project** (owners only).
+
+## 14. Later restore drills (real data: never opened)
+
+Every drill after step 12: the rehearsal in step 12.6, then quarterly, and after any change to the backup job. The set holds real people and real work, so the copy is **never opened**: no roster is applied to it, its gate stays closed, no app points at it, and it is deleted at the end. Production keeps serving throughout: do not close it, change its roster or open anything. Do not use step 11's six-account or four-owner checks: the set now holds every account that ever signed in, and the roster keeps the test accounts as revoked rows.
+
+1. Wait for the newest set that ends in `sets/<timestamp>/COMPLETE` (step 10).
+2. Restore it, gate closed, exactly as steps 11.3 to 11.6: create a new, isolated `eden-hq-drill` project and add it to the register as `<drill ref>,<drill publishable key>,drill,closed`; download and decrypt the set with its `COMPLETE` marker into one folder outside the repository; then, with the drill's session-pooler string and the register saved to a temporary file outside the repository:
+
+   ```sh
+   npm run restore:apply -- <decrypted set folder> --register <register file>
+   ```
+
+   Then Authentication → Users on the drill: sign out every user.
+3. Verify the complete set and every restored owner, with the drill's string and no expected-accounts file:
+
+   ```sh
+   npm run restore:verify -- <decrypted set folder>
+   ```
+
+   Every check must read PASS and the run must end in `restore:verify PASSED`. Its last line, starting `NOTE  who is in the copy was not checked`, is expected here: no test-account list applies to a real set, and this copy is never opened. The checks are the `COMPLETE` marker, the set files, migrations, the table list, every row count against the manifest (including every membership row, current and revoked), Auth counts, the closed gate, row-level security, the membership helper's owner, the restored grants and policies, and **the closed gate holds for every restored owner**: every person with an owner row in either workspace, current or revoked, as the request's `auth.uid()`, is no member of either workspace and lists nothing. Its count is everyone who has ever held an owner line: `8 owners × 2 workspaces, is_member false, no workspace listed` right after step 12 (the four test owners, now revoked, and the four real owners), one more for each owner added since. A different count than your roster history, or any FAIL, fails the drill: go to step 5, and record it.
+4. The signed-out checks of step 11.8, against the closed copy: set the drill's Data API **Exposed schemas** to exactly `eden_api`, then with the drill's URL and publishable key (no user token):
+
+   ```sh
+   K='<drill publishable key>'; U='https://<drill ref>.supabase.co'
+   curl -s "$U/rest/v1/rpc/my_workspaces" -X POST -H "apikey: $K" -H "Content-Profile: eden_api" -H 'Content-Type: application/json' -d '{}'
+   #   → a permission error, no rows
+   curl -s "$U/rest/v1/workspaces" -H "apikey: $K" -H "Accept-Profile: eden"
+   #   → refused: schema eden is not exposed
+   curl -s "$U/graphql/v1" -X POST -H "apikey: $K" -H 'Content-Type: application/json' -d '{"query":"{__schema{types{name}}}"}'
+   #   → an error or no eden types
+   curl -s "$U/storage/v1/bucket" -H "apikey: $K"
+   #   → []
+   curl -s -o /dev/null -w '%{http_code}\n' "$U/storage/v1/object/receipts/SYNTHETIC-probe" -H "apikey: $K"
+   #   → 400 or 404, never 200
+   curl -s -o /dev/null -w '%{http_code}\n' "$U/storage/v1/object/public/receipts/SYNTHETIC-probe"
+   #   → 400 or 404, never 200
+   ```
+
+   Any other answer fails the drill: go straight to step 5.
+5. Tear down the closed copy (pass, fail or abandoned): `npm run access:close` with the drill's string (it reads back closed); Drill → Project Settings → API Keys: delete its publishable and secret keys; delete the drill project; mark it `deleted` in the register. Delete the decrypted set folder and the temporary register file.
+
+Record the recovery point, elapsed time, register changes and pass/fail in your private recovery log.
