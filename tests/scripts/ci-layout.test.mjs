@@ -23,6 +23,46 @@ function layout(files) {
   return dir;
 }
 
+/**
+ * A copy of this repository (every tracked and untracked-unignored file, as
+ * in the working tree) laid out as it is after SETUP.md "Before setup" step 3,
+ * with node_modules shared and a git index, so a suite run inside the copy
+ * lists its files exactly as it does here.
+ */
+function activatedCopy() {
+  const copy = mkdtempSync(join(tmpdir(), 'eden-ci-activated-'));
+  const files = execFileSync('git', ['-C', repoRoot, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' })
+    .split('\0').filter((rel) => rel && rel !== 'node_modules' && !rel.startsWith('node_modules/'));
+  for (const rel of files) {
+    if (!existsSync(join(repoRoot, rel))) continue;
+    mkdirSync(dirname(join(copy, rel)), { recursive: true });
+    copyFileSync(join(repoRoot, rel), join(copy, rel));
+  }
+  // The move exactly as SETUP.md says, unless this tree has had it already
+  // (review round 5, Fix 1): then the template is gone and the copy is
+  // already active.
+  if (ciDefinition(copy).layout === 'template') {
+    mkdirSync(join(copy, '.github', 'workflows'), { recursive: true });
+    renameSync(join(copy, TEMPLATE_CI), join(copy, ACTIVE_CI));
+  }
+  expect(ciDefinition(copy).layout).toBe('active');
+  execFileSync('git', ['-C', copy, 'init', '-q']);
+  execFileSync('git', ['-C', copy, 'add', '-A']);
+  symlinkSync(join(repoRoot, 'node_modules'), join(copy, 'node_modules'));
+  return copy;
+}
+
+/** Run vitest inside `dir`; returns { status, out }. */
+function vitestIn(dir, args) {
+  const vitest = join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs');
+  const env = { ...process.env, CI: '1' };
+  delete env.VITEST;
+  delete env.VITEST_POOL_ID;
+  delete env.VITEST_WORKER_ID;
+  const res = spawnSync(process.execPath, [vitest, 'run', ...args], { cwd: dir, env, encoding: 'utf8', timeout: 480000 });
+  return { status: res.status, out: `${res.stdout}${res.stderr}` };
+}
+
 describe('the CI definition is found in either layout (review round 4, Fix 1)', () => {
   it('the template alone, before the move', () => {
     const d = ciDefinition(layout({ [TEMPLATE_CI]: 'jobs:\n  test:\n' }));
@@ -59,36 +99,29 @@ describe('the CI definition is found in either layout (review round 4, Fix 1)', 
   });
 
   it('after the SETUP.md move, the setup and public-guard suites pass in a copy of this repository', () => {
-    // Every tracked file (as in the working tree), the template moved exactly
-    // as SETUP.md says, node_modules shared.
-    const copy = mkdtempSync(join(tmpdir(), 'eden-ci-activated-'));
-    const files = execFileSync('git', ['-C', repoRoot, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' })
-      .split('\0').filter(Boolean);
-    for (const rel of files) {
-      if (!existsSync(join(repoRoot, rel))) continue;
-      mkdirSync(dirname(join(copy, rel)), { recursive: true });
-      copyFileSync(join(repoRoot, rel), join(copy, rel));
-    }
-    symlinkSync(join(repoRoot, 'node_modules'), join(copy, 'node_modules'));
-    mkdirSync(join(copy, '.github', 'workflows'), { recursive: true });
-    renameSync(join(copy, TEMPLATE_CI), join(copy, ACTIVE_CI));
-    expect(ciDefinition(copy).layout).toBe('active');
-
-    const vitest = join(repoRoot, 'node_modules', 'vitest', 'vitest.mjs');
-    const env = { ...process.env, CI: '1' };
-    delete env.VITEST;
-    delete env.VITEST_POOL_ID;
-    delete env.VITEST_WORKER_ID;
+    const copy = activatedCopy();
     const runs = [
       ['tests/scripts/setup-doc.test.mjs'],
       ['tests/scripts/public.test.mjs', '-t', 'CI definition'],
     ];
     for (const args of runs) {
-      const res = spawnSync(process.execPath, [vitest, 'run', ...args], { cwd: copy, env, encoding: 'utf8', timeout: 240000 });
-      const out = `${res.stdout}${res.stderr}`;
+      const { status, out } = vitestIn(copy, args);
       expect(out, out.slice(-3000)).not.toContain('ENOENT');
-      expect(res.status, out.slice(-3000)).toBe(0);
+      expect(status, out.slice(-3000)).toBe(0);
       expect(out).toMatch(/Tests\s+\d+ passed/);
     }
   }, 300000);
+});
+
+// Review round 5, Fix 1: once Hank has made the move, this file itself runs
+// in the active layout, where the copy already holds the workflow and no
+// template. The move must then be skipped, not made a second time.
+describe('the layout suite itself passes once the move is made (review round 5, Fix 1)', () => {
+  it('every layout test passes in a copy where the workflow is already active', () => {
+    const copy = activatedCopy();
+    const { status, out } = vitestIn(copy, ['tests/scripts/ci-layout.test.mjs', '-t', 'found in either layout']);
+    expect(out, out.slice(-3000)).not.toContain('ENOENT');
+    expect(status, out.slice(-3000)).toBe(0);
+    expect(out).toMatch(/Tests\s+5 passed/);
+  }, 600000);
 });
