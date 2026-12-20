@@ -2,15 +2,15 @@
 
 Everything below is done by Hank, in his own accounts. Nothing here is automated, and no agent runs any of it. Keep every real value (project refs, keys, passwords, Google account addresses, the rosters, the project register) in the password manager, never in this repository, an issue or a PR. Placeholders look like `<this>`.
 
-The order matters, because each step uses only what earlier steps created: the local guard, CI and a passing check, then merge the Stage 1 pull request → what you need, on `main` → Supabase project → Auth settings → migrations, then the Data API settings → Google OAuth → Netlify → hosted checks → connection strings → synthetic test accounts, the gate and the Realtime check → backups → restore drill on synthetic data → real users → first real project.
+The order matters, because each step uses only what earlier steps created: the local guard, CI and a passing check, then merge pull request #3 → what you need, on `main` → Supabase project → Auth settings → migrations, then the Data API settings → Google OAuth → Netlify → hosted checks → connection strings → synthetic test accounts, the gate and the Realtime check → backups → restore drill on synthetic data → real users → first real project.
 
 Until step 12, the production project holds **synthetic data only**: six test Google accounts and invented projects. That is what lets the Stage 1 restore drill open its copy (the spec allows opening only copies that hold synthetic data).
 
 Spec of record: [SPEC.md](SPEC.md). Stage 1 notes and deviations: [STAGE1.md](STAGE1.md).
 
-## Before setup: the local guard, CI, then merge the Stage 1 pull request (#2)
+## Before setup: the local guard, CI, then merge pull request #3 on a passing check
 
-Until #2 is merged, `main` holds only `CLAUDE.md` and `docs/`: there is nothing to install or test there yet. Do this first, in your own clone of this repository (its `origin` is the main repository, so `gh` finds PR #2 there). Nothing is pushed until step 4, and by then the guard is on.
+Stage 1 (#2) is on `main`, but CI is not active yet: the agent's token cannot push workflow files, so #2 was merged with no check run. CI is activated on the open pull request #3 (the Stage 1 review round 4 fixes), and #3 is merged only once its check passes. Do this first, in your own clone of this repository (its `origin` is the main repository, so `gh` finds PR #3 there). Do not run `npm ci` or `npm test` here yet: step 0 does that on `main` after the merge. Nothing is pushed until step 4, and by then the guard is on.
 
 1. Create your private deny-list outside the repository, one term per line (real addresses, family and staff names, property names, plan terms). Then in your shell profile, and in the open shell:
 
@@ -21,7 +21,7 @@ Until #2 is merged, `main` holds only `CLAUDE.md` and `docs/`: there is nothing 
 2. Check out the pull request and turn the guard on **before any push**:
 
    ```sh
-   gh pr checkout 2
+   gh pr checkout 3
    git config core.hooksPath .githooks
    ```
 
@@ -44,14 +44,14 @@ Until #2 is merged, `main` holds only `CLAUDE.md` and `docs/`: there is nothing 
 5. Wait for the check, and confirm it ran on the head you pushed:
 
    ```sh
-   gh pr checks 2 --watch
+   gh pr checks 3 --watch
    git rev-parse HEAD
-   gh pr view 2 --json headRefOid --jq .headRefOid
+   gh pr view 3 --json headRefOid --jq .headRefOid
    ```
 
-   The two SHAs must be equal, and `gh pr checks 2` must show `test` **pass**. CI runs every `check:public` rule except the deny-list over exactly the commits of the pull request or push (the event's base and head), all tests (it installs the PostgreSQL 17 client tools for the restore test) and a synthetic build with `check:dist`.
+   The two SHAs must be equal, and `gh pr checks 3` must show `test` **pass**. The tests read the workflow wherever it is, so moving it does not break them (review round 4, Fix 1). CI runs every `check:public` rule except the deny-list over exactly the commits of the pull request or push (the event's base and head), all tests (it installs the PostgreSQL 17 client tools for the restore test) and a synthetic build with `check:dist`.
 6. Require the check: GitHub → Settings → Branches → add a protection rule for `main`: require a pull request before merging, and require the status check `test` to pass (search for it by name; it exists once step 5 has run). From then on `main` takes no change whose head has not passed.
-7. Merge #2 only while `gh pr checks 2` shows `test` passing on the PR's current head. If anyone pushes to the branch after step 5, the check must pass again on the new head before you merge.
+7. Merge #3 only while `gh pr checks 3` shows `test` passing on the PR's current head. If anyone pushes to the branch after step 5, the check must pass again on the new head before you merge.
 
 Then continue at step 0, on `main`.
 
@@ -172,7 +172,7 @@ Done before setup (the first section): the deny-list and `core.hooksPath` before
 2. Database Settings → SSL Configuration → download the CA certificate. Keep it outside the repository.
 3. Append `?sslmode=verify-full&sslrootcert=<path to the certificate>` to the string. The scripts refuse a remote string without it.
 4. Keep the full string in the password manager and paste it at the prompt.
-5. **Never type the string, or the password, into a shell command.** zsh saves every command in `~/.zsh_history`. The one place `psql` is used directly (step 11.8) gives it the host, user and TLS settings as connection options and no password; `-W` makes `psql` ask for the password at a hidden prompt:
+5. **Never type the string, or the password, into a shell command.** zsh saves every command in `~/.zsh_history`. No step needs `psql` directly (`restore:verify` makes the per-owner checks of step 11.8). If you ever run it yourself, give it the host, user and TLS settings as connection options and no password; `-W` makes `psql` ask for the password at a hidden prompt:
 
    ```sh
    psql "host=<pooler-host> port=5432 dbname=postgres user=postgres.<ref> sslmode=verify-full sslrootcert=<path to the certificate>" -W -c "select 1"
@@ -182,7 +182,7 @@ Done before setup (the first section): the deny-list and `core.hooksPath` before
 
 The migrations seed the two workspaces (time zone `America/Chicago`) and create the access gate **closed**: until step 9.5 everyone, you included, sees no workspace. In this step only the six test accounts are enrolled; no real person signs in to Eden HQ until step 12.
 
-1. In a private browser window per account, open the site and **Sign in with Google** once as each of the six test accounts. Each sees "Ask Hank for workspace access".
+1. Open the site and **Sign in with Google** once as each of the six test accounts, one account at a time: sign in, see "Ask Hank for workspace access", then **Sign out** before the next. (Several private windows open at once do not keep accounts apart: Chrome shares one Incognito session across all its Incognito windows, so a second sign-in replaces the first. Where two accounts must be signed in at once, step 9.8 uses separate browser profiles.)
 2. `npm run roster:pending` lists each Auth account without access: UUID, Google subject and verified address. Check each address is one of the six test accounts. In Supabase → Authentication → Users, check there are exactly six users. Then write the **expected-accounts file** in the password manager, next to the synthetic roster: header `user_id,google_subject` and one line per test account with its UUID and Google subject from `roster:pending`, six lines in all. The drill checks every restored Auth user and identity against it (step 11): a copy holding anyone else is never opened.
 3. Keep a **synthetic roster** CSV in the password manager, separate from the real roster you write in step 12. Header and shape (display names are invented):
 
@@ -214,22 +214,28 @@ The migrations seed the two workspaces (time zone `America/Chicago`) and create 
 6. As Owner A on your phone, create a synthetic project and property (`SYNTHETIC Test build`, `SYNTHETIC Test cottage`) with a few tasks: one assigned to a member, one to an outside name, one to nobody. As the Manager, add an item to the property. These are what the drill restores.
 7. Check: Owner A sees both workspaces, the Manager only Stay Eden, the Helper only Home building. To close everything at once: `npm run access:close`.
 8. **Realtime acceptance check** (spec, Stage 1 acceptance, "Realtime"). It needs what steps 9.4 to 9.6 made: the memberships, the open gate and the two `SYNTHETIC` projects. The manager, a same-workspace member and a signed-out client each subscribe to Postgres changes on every Eden table; Owner A makes a synthetic change in each workspace; none of them may receive anything.
-   1. Open three private windows on the production site and sign in as **Owner A**, the **Manager** and the **Helper**, one per window. In each, open the browser console (View → Developer → JavaScript Console) and copy that window's access token:
+   1. Make three separate Chrome profiles, one per account: Chrome → the profile icon → **Add** → **Continue without an account**, named `Eden Owner A`, `Eden Manager` and `Eden Helper`. Private (Incognito) windows will not do: Chrome shares one Incognito session across all its Incognito windows, so the second sign-in would replace the first and two prompts would get the same account. In each profile, open the production site, **Sign in with Google** as that profile's account, and check the screen: Owner A sees both workspaces, the Manager only Stay Eden operations, the Helper only Home building. Then open the browser console (View → Developer → JavaScript Console) and copy that profile's access token:
 
       ```js
       copy(JSON.parse(localStorage.getItem(Object.keys(localStorage).find((k) => k.endsWith('-auth-token')))).access_token)
       ```
 
-      Paste each into the prompt below when asked, never into a file, a note or a chat. Tokens expire within the hour.
+      Paste each into the prompt below when asked, never into a file, a note or a chat. Keep all three profiles signed in until the command finishes. Tokens expire within the hour.
    2. Run, in your clone:
 
       ```sh
       npm run realtime:check
       ```
 
-      It asks, at hidden prompts, for the project URL, the publishable key, then the three tokens (Owner A, Manager, Helper). It subscribes a signed-out client, the Manager and the Helper to every Eden table and schema, then, as Owner A, creates, updates, moves to Done and archives one `SYNTHETIC realtime check` item in a `SYNTHETIC` project of each workspace, and listens for 15 seconds.
-   3. The output must end in `realtime:check PASSED`: a `PASS` line for the synthetic changes in `home_building` and `stay_eden_ops`, and `0 changes delivered` for the signed-out client, the Manager and the Helper. Each line also shows how the subscriptions were answered (`subscribed` or `refused`); refused is expected while no Eden table is in the publication, and either way zero deliveries is the result that counts. Any `FAIL` line: `npm run access:close`, check Database → Publications → `supabase_realtime` lists no `eden` table, and do not continue.
-   4. Sign out in the three windows and close them. Record pass or fail in your setup notes (private). The archived check items stay in their projects, archived; the drill restores them like any other row.
+      It asks, at hidden prompts, for the project URL, the publishable key, then the three tokens (Owner A, Manager, Helper); it refuses a token given twice. Before it subscribes to or writes anything it reads each token's memberships back from the server: Owner A must own both workspaces, the Manager must be a member of Stay Eden only, the Helper a member of Home only, and the signed-out client must hold nothing. It then subscribes the signed-out client, the Manager and the Helper to every Eden table and schema, each with a control channel on the same connection, and checks each connection echoes a probe back. Each subscription asks the server to hold its answer until the Postgres change stream is running (up to 15 seconds), and nothing is written until every subscription is either `active` (the server confirmed the stream) or `refused` because the table is not enabled for Realtime. As Owner A it creates, updates, moves to Done and archives one `SYNTHETIC realtime check` item in a `SYNTHETIC` project of each workspace, and listens for 15 seconds, probing every connection every 5 seconds and at the end.
+   3. The output must start with `PASS  subscribers are who they stand for` and end in `realtime:check PASSED`, with a `PASS` line for the synthetic changes in `home_building` and `stay_eden_ops`, and for each of the signed-out client, the Manager and the Helper a `PASS` line reading `0 changes delivered`, every channel `active` or `refused (RealtimeDisabledForConfiguration)`, and `connection echoed N of N probes`. `refused (RealtimeDisabledForConfiguration)` (the server refused the subscription because the table is not enabled for Realtime) is expected while no Eden table is in the publication. Zero deliveries counts only on a connection shown working and a change stream shown running, so these all fail the run:
+      - `the Manager token holds …` or `the Helper token holds …`: a token from the wrong profile (swapped or repeated). Nothing was subscribed or written; copy the tokens again from the right profiles and rerun.
+      - `not every Postgres subscription was active or refused before the changes: nothing was written`, with a subscriber line naming `joined but never confirmed by Postgres` (`pending`) or `with a service error` (`service error (…)`, for example `PostgresChangesSubscribeTimeout`): the change stream was not running, so silence would prove nothing. Nothing was written. Wait a few minutes and rerun; if it repeats, check the Supabase status page and Realtime logs.
+      - `not answered by the server` (`timed out`, `no answer`, `transport error`, `closed`), `dropped while listening`, `control channel …` or `echoed k of N probes` with k below N: the Realtime connection did not work, so the run proves nothing. Check the network and rerun. `control channel denied` means Realtime → Settings → **Allow public access** is off: the control channel is a public broadcast channel carrying only a random probe, so turn it on (the default) for the check.
+      - `changes delivered`: `npm run access:close`, check Database → Publications → `supabase_realtime` lists no `eden` table, and do not continue.
+
+      Do not go on to step 10 until a run passes.
+   4. Sign out in the three profiles, then remove them (Chrome → the profile icon → the profile's settings → **Delete**). Record pass or fail in your setup notes (private). The archived check items stay in their projects, archived; the drill restores them like any other row.
 
 ## 10. Recovery: the hosted daily backup
 
@@ -350,7 +356,9 @@ All in the Eden HQ Google Cloud project, as its Owner. Every grant is on the nam
 
 ## 11. Restore drill (synthetic data, before any real person)
 
-The Stage 1 drill restores a set taken while production held only the step 9 test accounts and synthetic projects, so its copy may be opened. A drill of a set with real data stops after step 11.7 and is never opened. At most one Eden project serves app users at any time, so production is closed while the drill copy is open, and reopened afterwards.
+This is the **initial** drill, run once before step 12. It restores a set taken while production held only the step 9 test accounts and synthetic projects, so its copy may be opened. At most one Eden project serves app users at any time, so production is closed while the drill copy is open, and reopened afterwards.
+
+Once step 12 has enrolled real people, every later drill (quarterly, and after any change to the backup job) follows step 14 instead, from its first step. Never run step 11.2 then: it would apply the synthetic roster to production and revoke the real people. The six-account and four-owner checks below hold only for this initial drill.
 
 *Before the drill: the snapshot, then the changes it must not contain.*
 
@@ -361,13 +369,13 @@ The Stage 1 drill restores a set taken while production held only the step 9 tes
 
 3. Create a new, isolated Supabase project `eden-hq-drill` in your organization (no Netlify site points at it). Add it to the register: `<drill ref>,<drill publishable key>,drill,closed`.
 4. Download the set (`gcloud storage cp -r gs://eden-hq-backups-<suffix>/sets/<timestamp> <private folder>`) and decrypt each file on your Mac into one folder outside the repository: `age -d -i <private key file> eden.dump.age > eden.dump`, and the same for `auth.dump`, `migrations.dump`, `roles.sql` and `manifest.json`. Then copy the set's `COMPLETE` marker into that folder as it is (it is not encrypted): `cp <private folder>/<timestamp>/COMPLETE <decrypted set folder>/COMPLETE`. The worker writes it last, naming the manifest it certifies; `restore:apply` and `restore:verify` refuse a folder without it, or with a marker for a different manifest, before they connect to anything. A set with no `COMPLETE` was never finished: choose an earlier timestamp.
-5. Restore into the drill with its session-pooler string (step 8 form):
+5. Restore into the drill with its session-pooler string (step 8 form), taken from the drill's own password-manager entry, and the register saved to a temporary file outside the repository:
 
    ```sh
-   npm run restore:apply -- <decrypted set folder>
+   npm run restore:apply -- <decrypted set folder> --register <register file>
    ```
 
-   It checks the `COMPLETE` marker against the manifest, every file against the manifest (present, recorded size and hash) and the client tools (17 or later), refuses a database that already holds Eden, then runs each step (remove GraphQL, Eden roles, Auth rows, Eden schemas and rows, the membership helper's owner, the migration ledger) and **stops at the first error**. On a failure it names the step: delete the drill project and start again (rerun with `--show-errors` to see the tool's message on your terminal only). The access gate arrives **closed**: its data is never in a set.
+   It checks the `COMPLETE` marker against the manifest, every file against the manifest (present, recorded size and hash) and the client tools (17 or later). Before its first change it refuses unless the connection string's project ref is the register's entry for a **closed** `drill`, `rehearsal` or `replacement` project (never `production`, and never a project the register marks serving or deleted), and unless that database is new: no Eden schemas or roles, no Auth users or identities, no Storage buckets or objects, no migration ledger and no application tables. A refusal names counts and schema names only and changes nothing: check you pasted the drill's string, not another project's. Then it runs each step (remove GraphQL, Eden roles, Auth rows, Eden schemas and rows, the membership helper's owner, the migration ledger) and **stops at the first error**. On a failure it names the step: delete the drill project and start again (rerun with `--show-errors` to see the tool's message on your terminal only). The access gate arrives **closed**: its data is never in a set.
 6. Authentication → Users on the drill: sign out every user (sets hold no sessions, so there should be none).
 7. With the drill's string, and the expected-accounts file saved to a temporary file outside the repository:
 
@@ -375,15 +383,28 @@ The Stage 1 drill restores a set taken while production held only the step 9 tes
    npm run restore:verify -- <decrypted set folder> --expected-accounts <expected-accounts file>
    ```
 
-   Every line must read PASS: the `COMPLETE` marker, the set files, migrations, the table list, every row count, Auth counts, the closed gate, row-level security on every Eden table, the membership helper owned by its own role, the restored grants and policies, and **Auth users and identities are exactly the expected test accounts**. It prints names and counts only, never values. If that last line fails, the set holds someone who is not a test account: treat it as real data, stop after step 8 and never open the copy.
-8. Confirm the gate holds (the positive closed-gate check): set the drill's Data API **Exposed schemas** to exactly `eden_api`, then run the step 6 `curl` checks with the drill's URL and publishable key (no rows, `eden` refused), and over the direct connection. The host, user and certificate go in the connection options, never the password: `-W` asks for it at a hidden prompt, so nothing secret reaches your shell history (step 8.5):
+   Every line must read PASS: the `COMPLETE` marker, the set files, migrations, the table list, every row count, Auth counts, the closed gate, row-level security on every Eden table, the membership helper owned by its own role, the restored grants and policies, **the closed gate holds for every restored owner** (`4 owners × 2 workspaces, is_member false, no workspace listed`: with each restored owner's ID as the request's `auth.uid()`, `eden_private.is_member` is false for both workspaces and `my_workspaces` lists nothing), and **Auth users and identities are exactly the expected test accounts**. It prints names and counts only, never values. If that last line fails, the set holds someone who is not a test account: treat it as real data, stop after step 8 and never open the copy.
+8. Confirm the gate holds before the roster is reapplied or the copy opens (spec, "Restore and cutover", step 4). Over the direct connection, step 11.7's `the closed gate holds for every restored owner` line already checked every restored owner against both workspaces; it must read PASS with `4 owners × 2 workspaces`. Then the signed-out requests: set the drill's Data API **Exposed schemas** to exactly `eden_api`, and with the drill's URL and publishable key (no user token):
 
    ```sh
-   psql "host=<drill pooler host> port=5432 dbname=postgres user=postgres.<drill ref> sslmode=verify-full sslrootcert=<path to the certificate>" -W -c "begin; set local role authenticated; select set_config('request.jwt.claims', '{\"sub\":\"<Owner A uuid>\",\"role\":\"authenticated\"}', true); select count(*) from eden_api.my_workspaces(); rollback;"
-   #   → 0: the restored owner gets no workspace while the gate is closed
+   K='<drill publishable key>'; U='https://<drill ref>.supabase.co'
+   curl -s "$U/rest/v1/rpc/my_workspaces" -X POST -H "apikey: $K" -H "Content-Profile: eden_api" -H 'Content-Type: application/json' -d '{}'
+   #   → a permission error, no rows
+   curl -s "$U/rest/v1/workspaces" -H "apikey: $K" -H "Accept-Profile: eden"
+   #   → refused: schema eden is not exposed
+   curl -s "$U/graphql/v1" -X POST -H "apikey: $K" -H 'Content-Type: application/json' -d '{"query":"{__schema{types{name}}}"}'
+   #   → an error or no eden types (pg_graphql was removed by restore:apply)
+   curl -s "$U/storage/v1/bucket" -H "apikey: $K"
+   #   → [] : a signed-out caller sees no bucket
+   curl -s -o /dev/null -w '%{http_code}\n' "$U/storage/v1/object/receipts/SYNTHETIC-probe" -H "apikey: $K"
+   #   → 400 or 404, never 200: an anonymous Storage download returns no file
+   curl -s -o /dev/null -w '%{http_code}\n' "$U/storage/v1/object/public/receipts/SYNTHETIC-probe"
+   #   → 400 or 404, never 200: no public file either
    ```
 
-   A drill of real data stops here: `access:close`, delete keys and project as in step 11.14.
+   Any other answer (rows, an `eden` type, a bucket, a 200): `access:close` on the drill, delete its keys and project as in step 11.14, and do not continue.
+
+   If step 11.7 found an account that is not a test account, stop here: `access:close` on the drill, delete keys and project as in step 11.14, and never open the copy.
 
 *Close production, reach the drill, apply the current roster, open.*
 
@@ -394,7 +415,7 @@ The Stage 1 drill restores a set taken while production held only the step 9 tes
     - In your checkout: `.env.local` with `VITE_SUPABASE_URL=https://<drill ref>.supabase.co` and the drill's publishable key, then `npm run dev`.
 11. Roster, from the **current** synthetic roster (never the restored rows): `npm run roster:apply -- <roster file> --dry-run`, then for real, then `npm run roster:show`. It must show Owner C as a member in Stay Eden and no Helper in Home building.
 12. `npm run access:open -- <register file> --synthetic-data --expected-accounts <expected-accounts file>` with the drill's string. It refuses unless production (and every other entry not `deleted`) reads back closed, and unless the drill's Auth users and identities are still exactly the six test accounts. Mark the drill `serving` while it is open. Delete the temporary expected-accounts file.
-13. Check at `http://127.0.0.1:5173`, one private window per account: Owner C sees Stay Eden as a member (no New property, no Archive) and Home building as an owner; the Helper sees "Ask Hank for workspace access"; the Manager sees only Stay Eden; Owner A sees the restored synthetic project and property. Record pass or fail for each.
+13. Check at `http://127.0.0.1:5173`, one account at a time with **Sign out** between (or one browser profile per account, as in step 9.8; never several private windows, which share one session): Owner C sees Stay Eden as a member (no New property, no Archive) and Home building as an owner; the Helper sees "Ask Hank for workspace access"; the Manager sees only Stay Eden; Owner A sees the restored synthetic project and property. Record pass or fail for each.
 
 *Exit (pass, fail or abandoned), then reopen production.*
 
@@ -405,14 +426,59 @@ Record the recovery point, elapsed time, register changes and pass/fail in your 
 
 ## 12. Real users
 
-Only after the drill passes. From here on production holds real data, so a later drill never opens its copy (step 11 stops at 11.8).
+Only after the drill passes. From here on production holds real data, so every later drill follows step 14 and never opens its copy.
 
 1. Ask each real person (the four owners and the cleaning manager) to open the site and **Sign in with Google** once. Each sees "Ask Hank for workspace access".
 2. `npm run roster:pending` lists them: check each address is who you expect.
 3. Write the **real roster** in the password manager (the shape in step 9.3, real names): an `owner` line in **both** workspaces for each of the four owners, and one `member` line in `stay_eden_ops` for the manager. Leave out every test account: `roster:apply` then revokes them.
-4. `roster:apply -- <roster file> --dry-run`, then for real, then `roster:show`. The read-back must show four owners in Home building, the same four owners plus the manager as the only member in Stay Eden operations, the test accounts only as revoked rows, and nothing else.
-5. As an owner, archive the synthetic project and property (**Archive project** on each). Keep the synthetic roster in the password manager for future drills on a synthetic copy.
+4. `roster:apply -- <roster file> --dry-run`, then for real, then `roster:show`. The read-back must show four owners in Home building, the same four owners plus the manager as the only member in Stay Eden operations, the test accounts only as revoked rows, and nothing else. Its last line must read `people with an owner row, current or revoked: 8` (the four test owners, now revoked, and the four real owners). Record that line and the date in your private recovery log, and do the same after every later `roster:apply`: step 14.3 compares a restored copy with it.
+5. As an owner, archive the synthetic project and property (**Archive project** on each). Keep the synthetic roster in the password manager; production never takes it again.
+6. Rehearse the real-data drill once: run step 14 on the first set that ends in `COMPLETE` after step 12.4 (the next daily run). Step 11 rehearsed the synthetic path; this covers the path every later drill takes, with the rosters swapped.
 
 ## 13. First real project
 
 Sign in, open Home building, **New project**, and type in the first tasks from your build plan by hand. Leave dates and assignees empty where unknown. A typo in a project's name is fixed with **Edit project** (owners only).
+
+## 14. Later restore drills (real data: never opened)
+
+Every drill after step 12: the rehearsal in step 12.6, then quarterly, and after any change to the backup job. The set holds real people and real work, so the copy is **never opened**: no roster is applied to it, its gate stays closed, no app points at it, and it is deleted at the end. Production keeps serving throughout: do not close it, change its roster or open anything. Do not use step 11's six-account or four-owner checks: the set now holds every account that ever signed in, and the roster keeps the test accounts as revoked rows.
+
+1. Wait for the newest set that ends in `sets/<timestamp>/COMPLETE` (step 10).
+2. Restore it, gate closed, exactly as steps 11.3 to 11.6: create a new, isolated `eden-hq-drill` project and add it to the register as `<drill ref>,<drill publishable key>,drill,closed`; download and decrypt the set with its `COMPLETE` marker into one folder outside the repository; then, with the drill's session-pooler string and the register saved to a temporary file outside the repository:
+
+   ```sh
+   npm run restore:apply -- <decrypted set folder> --register <register file>
+   ```
+
+   Then Authentication → Users on the drill: sign out every user.
+3. Verify the complete set and every restored owner, with the drill's string and no expected-accounts file:
+
+   ```sh
+   npm run restore:verify -- <decrypted set folder>
+   ```
+
+   Every check must read PASS. The run then prints `restore:verify PASSED` and, as its last line, the note starting `NOTE  who is in the copy was not checked`. That note is expected here: no test-account list applies to a real set, and this copy is never opened. The checks are the `COMPLETE` marker, the set files, migrations, the table list, every row count against the manifest (including every membership row, current and revoked), Auth counts, the closed gate, row-level security, the membership helper's owner, the restored grants and policies, and **the closed gate holds for every restored owner**: every person with an owner row in either workspace, current or revoked, as the request's `auth.uid()`, is no member of either workspace and lists nothing.
+
+   Its count is the number of people who had at least one owner row in either workspace at the set's recovery point, current or revoked, each person counted once. It is not everyone who has ever been an owner. Removing an owner's line keeps a revoked owner row, so that person is still counted. Changing an owner's role to `member` replaces the role, so a person who is a member in both workspaces is no longer counted. `npm run roster:show` prints this number on its last line, `people with an owner row, current or revoked: N`, and your recovery log holds it from every roster change (step 12.4). Compare the drill's count with the N recorded at the last roster change before the set's timestamp. If the roster has not changed since that time, `npm run roster:show` with production's string prints the same N; it only reads. For example, it is `8 owners × 2 workspaces, is_member false, no workspace listed` right after step 12: the four test owners, now revoked, and the four real owners. If one real owner then becomes a member in Stay Eden, it stays 8; if the same person also becomes a member in Home building, it is 7. A different count from the recorded N, or any FAIL, fails the drill: go to step 5, and record it.
+4. The signed-out checks of step 11.8, against the closed copy: set the drill's Data API **Exposed schemas** to exactly `eden_api`, then with the drill's URL and publishable key (no user token):
+
+   ```sh
+   K='<drill publishable key>'; U='https://<drill ref>.supabase.co'
+   curl -s "$U/rest/v1/rpc/my_workspaces" -X POST -H "apikey: $K" -H "Content-Profile: eden_api" -H 'Content-Type: application/json' -d '{}'
+   #   → a permission error, no rows
+   curl -s "$U/rest/v1/workspaces" -H "apikey: $K" -H "Accept-Profile: eden"
+   #   → refused: schema eden is not exposed
+   curl -s "$U/graphql/v1" -X POST -H "apikey: $K" -H 'Content-Type: application/json' -d '{"query":"{__schema{types{name}}}"}'
+   #   → an error or no eden types
+   curl -s "$U/storage/v1/bucket" -H "apikey: $K"
+   #   → []
+   curl -s -o /dev/null -w '%{http_code}\n' "$U/storage/v1/object/receipts/SYNTHETIC-probe" -H "apikey: $K"
+   #   → 400 or 404, never 200
+   curl -s -o /dev/null -w '%{http_code}\n' "$U/storage/v1/object/public/receipts/SYNTHETIC-probe"
+   #   → 400 or 404, never 200
+   ```
+
+   Any other answer fails the drill: go straight to step 5.
+5. Tear down the closed copy (pass, fail or abandoned): `npm run access:close` with the drill's string (it reads back closed); Drill → Project Settings → API Keys: delete its publishable and secret keys; delete the drill project; mark it `deleted` in the register. Delete the decrypted set folder and the temporary register file.
+
+Record the recovery point, elapsed time, register changes and pass/fail in your private recovery log.

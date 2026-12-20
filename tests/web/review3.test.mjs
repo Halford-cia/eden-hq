@@ -247,7 +247,8 @@ describe('reopening a project from Projects shows current rows (review round 3, 
       m.client.calls.length = 0;
       byText(m.root.querySelector('aside'), 'a', '‹ SYNTHETIC Reopen filters build').click();
       await settle();
-      expect(m.client.calls).toEqual(['get_project']);
+      // plus the membership read every navigation makes (review round 4, Blocker 1)
+      expect(m.client.calls).toEqual(['my_workspaces', 'get_project']);
       expect(`${window.location.pathname}${window.location.search}`).toBe(listUrl);
       expect(m.root.textContent).toContain('SYNTHETIC Reopen filtered task');
       expect(y).toBe(420);

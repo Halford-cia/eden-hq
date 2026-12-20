@@ -209,7 +209,20 @@ export async function showRoster(db) {
   }));
 }
 
-export function formatShow(result) {
+// The later restore drill (docs/SETUP.md step 14.3) compares this number
+// with restore:verify's owner count (scripts/lib/gate-check.mjs): distinct
+// people with an owner row in either workspace, current or revoked. A
+// removed owner keeps a revoked owner row; a role change replaces the role,
+// so an owner made a member in both workspaces is no longer counted.
+export const OWNER_PEOPLE_LINE = 'people with an owner row, current or revoked';
+
+export async function ownerPeopleCount(db) {
+  const { rows } = await db.query(
+    `select count(distinct user_id)::int as n from eden.workspace_members where role = 'owner'`);
+  return rows[0].n;
+}
+
+export function formatShow(result, ownerPeople) {
   const out = [];
   for (const w of result) {
     out.push(`${w.name} (${w.kind})`);
@@ -217,5 +230,6 @@ export function formatShow(result) {
     if (!w.active.length) out.push('  (no active members)');
     out.push(`  revoked rows: ${w.revokedCount}`);
   }
+  if (ownerPeople !== undefined) out.push(`${OWNER_PEOPLE_LINE}: ${ownerPeople}`);
   return out.join('\n');
 }

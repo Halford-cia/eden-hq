@@ -73,20 +73,59 @@ export async function taskPanel(ctx, { route, project, ws, assignees, backUrl, t
   }
 
   // Inline "add a recorded name" for owners.
-  const newContact = isOwner ? contactAdder(ctx, ws, assignee) : null;
+  const adder = isOwner ? contactAdder(ctx, ws, assignee) : null;
+  const newContact = adder ? adder.box : null;
   assignee.addEventListener('change', () => {
     if (newContact) newContact.hidden = assignee.value !== '__new';
   });
 
+  // While "+ Add a person or company…" is chosen the assignee is not known
+  // yet: the form never saves in that state, and never substitutes the
+  // previous assignment for it (review round 6, Fix 2).
   const draft = () => ({
     title: title.value.trim(),
     description: description.value.trim(),
-    assignee: assignee.value === '__new' ? base.assignee : assignee.value,
+    assignee: assignee.value,
     status: status.value,
     start_on: start.value,
     due_on: due.value,
     follow_up_on: followUp ? followUp.value : '',
   });
+
+  /**
+   * The form as it is now, checked: { draft } or { error } (shown, with
+   * focus moved to the field to fix). Used by Save and by Reapply after a
+   * conflict, so both send what is on screen (review round 6, Fix 3), and
+   * neither sends anything while a date field holds an unreadable date.
+   */
+  function checkedDraft() {
+    // A date the browser cannot read (02/30/2027 typed into the field) has
+    // value '' and validity.badInput. Read as '', it would be sent as a
+    // removal of the saved date. Reapply is a plain button, so the browser's
+    // own check never runs for it: the form checks first (review round 7, P1).
+    for (const [control, label] of [[start, 'Start'], [due, 'Due'], [followUp, 'Follow up']]) {
+      if (!control || control.validity?.valid !== false) continue;
+      control.focus();
+      control.reportValidity?.();
+      return { error: `${label} is not a real date. Correct it or clear the field.` };
+    }
+    const d = draft();
+    if (d.assignee === '__new') {
+      if (adder?.busy()) return { error: 'The new name is still being added. Wait a moment, then save again.' };
+      adder?.focus();
+      return {
+        error: 'Finish the new name first: type it and press Add name (or Enter), or choose an assignee from the list.',
+      };
+    }
+    if (!d.title) {
+      title.focus();
+      return { error: 'Give it a title.' };
+    }
+    if (d.start_on && d.due_on && d.start_on > d.due_on) {
+      return { error: 'Start must be on or before the due date.' };
+    }
+    return { draft: d };
+  }
 
   const submitBtn = readOnly ? null
     : h('button', { class: 'primary', type: 'submit' }, isNew ? (ops ? 'Add item' : 'Add task') : 'Save');
@@ -95,16 +134,12 @@ export async function taskPanel(ctx, { route, project, ws, assignees, backUrl, t
 
   async function saveNow() {
     msg.replaceChildren();
-    const d = draft();
-    if (!d.title) {
-      msg.append(h('p', { class: 'error' }, 'Give it a title.'));
-      title.focus();
+    const checked = checkedDraft();
+    if (checked.error) {
+      msg.append(h('p', { class: 'error' }, checked.error));
       return;
     }
-    if (d.start_on && d.due_on && d.start_on > d.due_on) {
-      msg.append(h('p', { class: 'error' }, 'Start must be on or before the due date.'));
-      return;
-    }
+    const d = checked.draft;
     try {
       if (isNew) {
         const created = await ctx.api.createTask(project.id, {
@@ -134,7 +169,7 @@ export async function taskPanel(ctx, { route, project, ws, assignees, backUrl, t
       // and the next screen reads memberships afresh (review round 3, P0).
       if (await lostAccess(ctx, err)) return;
       if (err.kind === 'conflict') {
-        showConflict(d);
+        showConflict();
       } else {
         // Keep the person's input; say what went wrong.
         msg.append(h('p', { class: 'error' }, err.message));
@@ -142,10 +177,24 @@ export async function taskPanel(ctx, { route, project, ws, assignees, backUrl, t
     }
   }
 
-  function showConflict(mine) {
-    const mineChanges = diffChanges(base, mine, { ops });
+  function showConflict() {
     const reapplyBtn = h('button', { type: 'button', class: 'primary' }, 'Reapply my changes');
+    const note = h('div', { role: 'alert' });
     const reapply = inFlight(async () => {
+      note.replaceChildren();
+      // What is on screen now, against the version this form opened with:
+      // a correction made after the warning is included, and fields left
+      // as they were keep the other person's values (review round 6, Fix 3).
+      const checked = checkedDraft();
+      if (checked.error) {
+        note.append(h('p', { class: 'error' }, checked.error));
+        return;
+      }
+      const mineChanges = diffChanges(base, checked.draft, { ops });
+      if (!Object.keys(mineChanges).length) {
+        note.append(h('p', { class: 'error' }, 'Nothing of yours to reapply. Reload to see the other changes.'));
+        return;
+      }
       try {
         const fresh = await ctx.api.getTask(task.id);
         await ctx.api.updateTask(fresh.id, fresh.version, mineChanges);
@@ -162,7 +211,9 @@ export async function taskPanel(ctx, { route, project, ws, assignees, backUrl, t
     }, () => [reapplyBtn]);
     reapplyBtn.addEventListener('click', () => reapply());
     msg.replaceChildren(h('div', { class: 'conflict' },
-      h('p', null, 'Someone else saved this task while you were editing. Your changes are not saved yet.'),
+      h('p', null, 'Someone else saved this task while you were editing. Your changes are not saved yet. '
+        + 'You can still change the form; Reapply saves it as it is then.'),
+      note,
       h('button', {
         type: 'button',
         onClick: async () => { ctx.invalidate(); await ctx.render(); },
@@ -246,6 +297,13 @@ function contactAdder(ctx, ws, select) {
   const kind = h('select', null, h('option', { value: 'vendor' }, 'Company'), h('option', { value: 'person' }, 'Person'));
   const msg = h('p', { class: 'error', role: 'alert' });
   const addBtn = h('button', { type: 'button' }, 'Add name');
+  // Enter in Name adds the name. It never submits the task form around it,
+  // which would save the task without this assignee (review round 6, Fix 2).
+  name.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    add();
+  });
   const add = inFlight(async () => {
     msg.textContent = '';
     if (!name.value.trim()) {
@@ -273,7 +331,11 @@ function contactAdder(ctx, ws, select) {
     msg,
     addBtn);
   box.hidden = true;
-  return box;
+  return {
+    box,
+    busy: () => add.isBusy(),
+    focus: () => name.focus(),
+  };
 }
 
 function updatesThread(ctx, task, readOnly) {

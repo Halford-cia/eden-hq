@@ -209,7 +209,8 @@ describe('requests needed to display a phone board', () => {
     await go(m, `/w/${cast.ws.home_building}`);
     m.client.calls.length = 0;
     await go(m, `/p/${pid}?view=board`);
-    expect(m.client.calls.sort()).toEqual(['get_project', 'list_assignees', 'list_tasks']);
+    // plus the membership read every navigation makes (review round 4, Blocker 1)
+    expect(m.client.calls.sort()).toEqual(['get_project', 'list_assignees', 'list_tasks', 'my_workspaces']);
     const visible = m.root.querySelector('.col[data-status="ready"]');
     expect(visible.querySelectorAll('.card').length).toBe(50);
     // Next column: one request for that column, plus the project as the
@@ -217,7 +218,8 @@ describe('requests needed to display a phone board', () => {
     m.client.calls.length = 0;
     byText(m.root, 'button', 'Next column').click();
     await settle();
-    expect(m.client.calls.sort()).toEqual(['get_project', 'list_tasks']);
+    // plus the membership read every navigation makes (review round 4, Blocker 1)
+    expect(m.client.calls.sort()).toEqual(['get_project', 'list_tasks', 'my_workspaces']);
     expect(m.root.querySelector('.col[data-status="in_progress"]').querySelectorAll('.card').length).toBe(50);
   });
 
@@ -229,14 +231,15 @@ describe('requests needed to display a phone board', () => {
     await go(m, `/w/${cast.ws.home_building}`);
     m.client.calls.length = 0;
     await go(m, `/p/${pid}?view=board&task=${first.id}`);
-    expect(m.client.calls.sort()).toEqual(['get_project', 'get_task', 'list_assignees', 'list_tasks']);
+    // plus the membership read every navigation makes (review round 4, Blocker 1)
+    expect(m.client.calls.sort()).toEqual(['get_project', 'get_task', 'list_assignees', 'list_tasks', 'my_workspaces']);
     expect(m.root.querySelector('aside.detail').textContent).toContain(first.title);
     m.client.calls.length = 0;
     byText(m.root.querySelector('aside'), 'a', '‹ SYNTHETIC Phone 60').click();
     await settle();
     // Back repaints the cached column only after a current access decision
-    // (review round 2, P0-1): one request, no task page.
-    expect(m.client.calls).toEqual(['get_project']);
+    // (review round 2, P0-1): memberships, then the project, no task page.
+    expect(m.client.calls).toEqual(['my_workspaces', 'get_project']);
   });
 
   it('at desktop width all three columns load, with metadata fetched once', async () => {
@@ -245,7 +248,8 @@ describe('requests needed to display a phone board', () => {
     await go(m, `/w/${cast.ws.home_building}`);
     m.client.calls.length = 0;
     await go(m, `/p/${pid}?view=board`);
-    expect(m.client.calls.sort()).toEqual(['get_project', 'list_assignees', 'list_tasks', 'list_tasks', 'list_tasks']);
+    // plus the membership read every navigation makes (review round 4, Blocker 1)
+    expect(m.client.calls.sort()).toEqual(['get_project', 'list_assignees', 'list_tasks', 'list_tasks', 'list_tasks', 'my_workspaces']);
   });
 });
 
