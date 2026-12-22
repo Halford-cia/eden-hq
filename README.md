@@ -3,7 +3,8 @@
 Internal projects and tasks for two separate workspaces: **Home building** and **Stay Eden operations**. Phone-first, Google sign-in only, about ten users. Money is visible to workspace owners only, enforced in Postgres.
 
 - Spec: [docs/SPEC.md](docs/SPEC.md) · Open questions: [docs/OPEN_QUESTIONS.md](docs/OPEN_QUESTIONS.md)
-- Stage 1 (this build): [docs/STAGE1.md](docs/STAGE1.md) · Hank's setup: [docs/SETUP.md](docs/SETUP.md)
+- Stage 1 (this build): [docs/STAGE1.md](docs/STAGE1.md) · Hank's setup, step by step: [docs/HOSTED-SETUP.md](docs/HOSTED-SETUP.md) (reference: [docs/SETUP.md](docs/SETUP.md))
+- Next stage, plan only: [docs/PLAN-STAGE-2.md](docs/PLAN-STAGE-2.md)
 - Agent rules: [CLAUDE.md](CLAUDE.md)
 
 ## Stack

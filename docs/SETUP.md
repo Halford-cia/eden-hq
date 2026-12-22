@@ -1,5 +1,7 @@
 # Eden HQ setup · what Hank does
 
+**Doing the setup now? Follow [HOSTED-SETUP.md](HOSTED-SETUP.md)**, which walks through one sitting in order. This page is the reference behind it. Pull request #3 is already merged without CI, so HOSTED-SETUP.md Part A replaces the "Before setup" section below.
+
 Everything below is done by Hank, in his own accounts. Nothing here is automated, and no agent runs any of it. Keep every real value (project refs, keys, passwords, Google account addresses, the rosters, the project register) in the password manager, never in this repository, an issue or a PR. Placeholders look like `<this>`.
 
 The order matters, because each step uses only what earlier steps created: the local guard, CI and a passing check, then merge pull request #3 → what you need, on `main` → Supabase project → Auth settings → migrations, then the Data API settings → Google OAuth → Netlify → hosted checks → connection strings → synthetic test accounts, the gate and the Realtime check → backups → restore drill on synthetic data → real users → first real project.
