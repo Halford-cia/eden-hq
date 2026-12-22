@@ -86,6 +86,8 @@ perform pg_catalog.pg_advisory_xact_lock(
 
 A member can take it (same probe). It frees itself when the request ends. The operations take it **before** touching any task row, and the triggers take it again, which costs nothing. That fixed order keeps a status change and a bulk move from blocking each other forever.
 
+The lock must be its own statement in a `volatile` PL/pgSQL function, with every check in a later statement. Each statement then sees what the other person has just committed. A lock taken inside the same statement as the loop check would wait its turn and still read the old links.
+
 ## Who can do what
 
 The database decides, as in Stage 1. The screen only hides buttons.

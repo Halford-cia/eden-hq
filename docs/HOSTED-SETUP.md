@@ -563,7 +563,7 @@ Then Monitoring → Alerting → Edit notification channels → add your email a
 2. Cloud Run Job → Completed execution count, filter `result = failed`, jobs `eden-backup` and `eden-backup-watch`, above 0.
 3. Metric absence: `logging/user/eden_backup_watch_ok` absent for 3 hours.
 
-**See.** Alerting lists three enabled policies. To test the email, make the watch complain once:
+**See.** `gcloud scheduler jobs describe eden-backup-daily --location <r> --format='value(httpTarget.uri)'` ends in `/jobs/eden-backup:run`, and the same for `eden-backup-watch-hourly` ends in `/jobs/eden-backup-watch:run`. Alerting lists three enabled policies. To test the email, make the watch complain once:
 
 ```sh
 gcloud run jobs update eden-backup-watch --region <r> --update-env-vars STALE_AFTER_HOURS=0
@@ -618,6 +618,8 @@ Test data only. **This drill runs once, before any real person exists here.** Ev
    npm run restore:verify -- <decrypted set folder> --expected-accounts <expected-accounts file>
    ```
 
+4. Drill → Authentication → Users: if any user shows a session, sign them out. A set holds no sessions, so there should be none.
+
 **See.** Every line of `restore:verify` reads PASS, including `4 owners × 2 workspaces, is_member false, no workspace listed` and the check that the accounts are exactly the six test accounts. If the accounts line fails, treat the copy as real data: never open it, go to step 32.1.
 
 **Undo.** Delete the drill project and mark it `deleted` in the register. `restore:apply` refuses a project that already holds anything, so a failed restore means a new drill project, never a second try on the old one.
@@ -652,7 +654,7 @@ Test data only. **This drill runs once, before any real person exists here.** Ev
 
    Save the register file again first, so that it shows production `closed`. The command also asks for production's string, to read that its gate is closed. Mark the drill `serving`.
 
-**See.** From the six requests: a permission error; a refusal; no `eden` type; `[]`; then 400 or 404 twice, never 200. At `http://127.0.0.1:5173`, signing in one account at a time:
+**See.** From the six requests: a permission error; a refusal; no `eden` type; `[]`; then 400 or 404 twice, never 200. Any other answer: do not go on to 31.2, go to step 32. At `http://127.0.0.1:5173`, signing in one account at a time:
 
 | Account | Sees |
 | --- | --- |
